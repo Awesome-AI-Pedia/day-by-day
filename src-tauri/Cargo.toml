@@ -1,0 +1,29 @@
+[package]
+name = "rili"
+version = "0.1.0"
+edition = "2021"
+description = "以 GitHub 私有仓库同步的桌面月历"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+diffy = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+rusqlite = "0.37"
+security-framework = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = "thin"

@@ -1,0 +1,643 @@
+import {holidayFor, hasHolidayYear} from './holidays.mjs';
+import {dateKey, localDate, monthDays, stepDay, stepMonth, parseLine, toggleTask, LocalWrites} from './calendar.mjs';
+
+const $ = id => document.getElementById(id);
+const months = ['一月','二月','三月','四月','五月','六月','七月','八月','九月','十月','十一月','十二月'];
+const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
+let today = dateKey(new Date());
+let month = today.slice(0, 7);
+let snapshot = {days: [], repo: null, pending: 0, conflicts: 0};
+const records = new Map();
+const knownDates = new Set();
+let conflictedDates = new Set();
+let requestedEdit = null;
+let loaded = false;
+let readError = false;
+let editor = null;
+let conflictView = null;
+let workingOnConflict = false;
+let connecting = false;
+const cells = new Map();
+const acknowledged = new Map();
+let acknowledgement = 0;
+let snapshotWatermark = 0;
+let request = 0;
+let applied = 0;
+let measureFrame = 0;
+let readScheduled = false;
+
+const writes = new LocalWrites(
+  (date, before, body) => invoke('save_day', {date, before, body}),
+  (date, body) => {
+    acknowledged.set(date, {number: ++acknowledgement, body});
+    scheduleRead();
+  },
+  updateStatus,
+);
+function bodyFor(date) {
+  return writes.draft(date) ?? acknowledged.get(date)?.body ?? records.get(date)?.body ?? '';
+}
+function dateLabel(date) {
+  const d = localDate(date);
+  return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+}
+function showError(el, message) {
+  el.hidden = !message;
+  el.textContent = message;
+}
+function scheduleRead() {
+  if (readScheduled) return;
+  readScheduled = true;
+  queueMicrotask(() => { readScheduled = false; refresh(); });
+}
+async function refresh() {
+  const ticket = ++request;
+  const watermark = acknowledgement;
+  try {
+    const scope = month;
+    const dates = monthDays(scope);
+    const data = await invoke('snapshot', {start: dates[0], end: dates[dates.length - 1]});
+    if (scope !== month || ticket < applied) return true;
+    applied = ticket;
+    snapshot = data;
+    const incoming = new Map(data.days.map(day => [day.date, day]));
+    for (const date of dates) {
+      knownDates.add(date);
+      if (!incoming.has(date)) records.delete(date);
+    }
+    // The host includes conflicts outside the visible grid. Forget their
+    // old conflict flags when the global conflict list no longer has them.
+    for (const date of conflictedDates) {
+      if (!incoming.has(date) && records.has(date)) records.get(date).conflict = null;
+    }
+    conflictedDates = new Set(data.days.filter(day => day.conflict).map(day => day.date));
+    for (const day of data.days) records.set(day.date, day);
+    for (const date of dates) {
+      if (acknowledged.get(date)?.number <= watermark) acknowledged.delete(date);
+    }
+    snapshotWatermark = Math.max(snapshotWatermark, watermark);
+    loaded = true;
+    readError = false;
+    for (const cell of cells.values()) updateCell(cell);
+    if (requestedEdit && knownDates.has(requestedEdit.date)) {
+      const {date, offset, seed} = requestedEdit;
+      requestedEdit = null;
+      activateDay(date, offset, seed);
+    }
+    updateStatus();
+    return true;
+  } catch {
+    if (ticket >= applied) { readError = true; updateStatus(); }
+    return false;
+  }
+}
+
+let syncing = false;
+let lastSyncError = '';
+let confirmedRepo = '';
+let blockedAuth = false;
+let retryDelay = 3000;
+let retryTimer;
+let idleTimer;
+const requestedMonths = new Set();
+function enqueueSync(key = month) {
+  if (!snapshot.repo) return;
+  requestedMonths.add(key);
+  if (!syncing && !blockedAuth && navigator.onLine) {
+    clearTimeout(retryTimer);
+    void runSync();
+  }
+  updateStatus();
+}
+async function runSync() {
+  if (syncing) return;
+  syncing = true;
+  updateStatus();
+  try {
+    while (requestedMonths.size && navigator.onLine && !blockedAuth) {
+      const [key] = requestedMonths;
+      requestedMonths.delete(key);
+      try {
+        await writes.settle();
+        await invoke('sync_month', {month: key});
+        confirmedRepo = snapshot.repo;
+        lastSyncError = '';
+        retryDelay = 3000;
+        await refresh();
+      } catch (error) {
+        lastSyncError = String(error);
+        blockedAuth = /AUTH_REQUIRED|\b401\b|令牌失效/i.test(lastSyncError);
+        requestedMonths.add(key);
+        if (!blockedAuth && navigator.onLine) {
+          retryTimer = setTimeout(() => enqueueSync(), retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 60000);
+        }
+        break;
+      }
+    }
+  } finally {
+    syncing = false;
+    updateStatus();
+  }
+}
+function syncAfterTyping() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => enqueueSync(), 2000);
+}
+let statusAction = '';
+function updateStatus() {
+  let label, action = '', button = '', state = 'neutral';
+  if (writes.failed) {
+    label = '本机保存失败'; action = 'local'; button = '重试'; state = 'error';
+  } else if (readError) {
+    label = '读取本机月历失败'; action = 'read'; button = '重试'; state = 'error';
+  } else if (!loaded) {
+    label = '正在读取本机月历';
+  } else if (writes.size) {
+    label = '正在保存到本机'; state = 'busy';
+  } else if (blockedAuth) {
+    label = '已存本机，待同步'; action = 'auth'; button = '重新连接 GitHub'; state = 'error';
+  } else if (snapshot.conflicts) {
+    label = snapshot.conflicts + ' 个日期有冲突'; action = 'conflict'; button = '查看冲突'; state = 'error';
+  } else if (!navigator.onLine) {
+    label = snapshot.pending ? '离线 · 已存本机，待同步' : '离线 · 已存本机';
+  } else if (lastSyncError && !syncing) {
+    label = '同步失败，已存本机'; action = 'sync'; button = '重试'; state = 'error';
+  } else if (syncing) {
+    label = '正在同步'; state = 'busy';
+  } else if (snapshot.pending || snapshotWatermark < acknowledgement) {
+    label = '已存本机，待同步';
+  } else if (snapshot.repo && confirmedRepo === snapshot.repo) {
+    label = '已同步'; state = 'ok';
+  } else {
+    label = '已存本机';
+  }
+  statusAction = action;
+  if ($('status').textContent !== label) $('status').textContent = label;
+  $('lamp').dataset.state = state;
+  $('retry').hidden = !action;
+  $('retry').textContent = button;
+  $('full-status').textContent = label;
+  const covered = hasHolidayYear(month.slice(0, 4));
+  $('hint').classList.toggle('coverage-note', !covered);
+  $('hint').textContent = covered ? (editor ? 'Tab 后一天 · Shift + Tab 前一天' : '点击日期写计划') : '该年份仅标周末';
+}
+
+function mountMonth() {
+  const dates = monthDays(month);
+  $('year').textContent = month.slice(0, 4) + ' 年';
+  $('month').textContent = months[Number(month.slice(5)) - 1];
+  $('days').style.setProperty('--weeks', dates.length / 7);
+  const fragment = document.createDocumentFragment();
+  cells.clear();
+  for (const date of dates) {
+    const el = document.createElement('div');
+    el.className = 'day' + (date.slice(0, 7) !== month ? ' adjacent' : '');
+    el.dataset.date = date;
+    const holiday = holidayFor(date);
+    if (holiday) el.dataset.kind = holiday.kind;
+    const weekday = localDate(date).getDay();
+    el.classList.toggle('weekend', (weekday === 0 || weekday === 6) && holiday?.kind !== 'work');
+    el.tabIndex = (date === today || (today.slice(0, 7) !== month && date === month + '-01')) ? 0 : -1;
+    el.setAttribute('role', 'group');
+    el.setAttribute('aria-label', dateLabel(date) + '计划' + (holiday ? '，' + holiday.detail : ''));
+    el.innerHTML = '<div class="day-head"><span class="day-number"></span><span class="holiday-mark" hidden></span><button class="conflict-flag" hidden>冲突</button></div><div class="day-content"><div class="preview"></div><button class="expand" hidden>展开全文</button></div>';
+    const num = el.querySelector('.day-number');
+    num.textContent = Number(date.slice(-2));
+    if (holiday) {
+      const mark = el.querySelector('.holiday-mark');
+      mark.textContent = holiday.kind === 'holiday' ? holiday.label : (holiday.kind === 'work' ? '班' : '休');
+      mark.title = holiday.detail;
+      mark.hidden = false;
+    }
+    if (date === today) { num.classList.add('current'); el.setAttribute('aria-current', 'date'); }
+    const cell = {
+      date, el, area: el.querySelector('.day-content'), preview: el.querySelector('.preview'),
+      expand: el.querySelector('.expand'), flag: el.querySelector('.conflict-flag'), body: undefined,
+    };
+    cells.set(date, cell);
+    el.addEventListener('click', event => onCellClick(cell, event));
+    el.addEventListener('keydown', event => {
+      if (event.target !== el || event.isComposing) return;
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activateDay(date); }
+      else if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) {
+        event.preventDefault();
+        const step = {ArrowLeft:-1, ArrowRight:1, ArrowUp:-7, ArrowDown:7}[event.key];
+        activateDay(stepDay(date, step));
+      }
+    });
+    updateCell(cell);
+    fragment.append(el);
+  }
+  $('days').replaceChildren(fragment);
+  scheduleMeasure();
+}
+function renderPreview(cell, body) {
+  cell.body = body;
+  cell.preview.replaceChildren();
+  if (!body) return;
+  let offset = 0;
+  const fragment = document.createDocumentFragment();
+  for (const [index, raw] of body.replace(/\r\n?/g, '\n').split('\n').entries()) {
+    const line = document.createElement('div');
+    const info = parseLine(raw);
+    line.className = 'preview-line';
+    line.dataset.start = offset;
+    if (info.checked !== null) {
+      line.classList.add('task');
+      const check = document.createElement('button');
+      check.className = 'check';
+      check.dataset.line = index;
+      check.setAttribute('role', 'checkbox');
+      check.setAttribute('aria-checked', String(info.checked));
+      check.setAttribute('aria-label', info.text || '待办事项');
+      line.append(check);
+    }
+    const text = document.createElement('span');
+    text.className = 'line-text';
+    text.dataset.start = offset + info.start;
+    text.textContent = info.text;
+    line.append(text);
+    fragment.append(line);
+    offset += raw.length + 1;
+  }
+  cell.preview.append(fragment);
+}
+function updateCell(cell) {
+  const current = editor?.date === cell.date ? editorBody(editor) : bodyFor(cell.date);
+  if (cell.body !== current) { renderPreview(cell, current); scheduleMeasure(); }
+  cell.flag.hidden = !records.get(cell.date)?.conflict;
+}
+function scheduleMeasure() {
+  if (measureFrame) return;
+  measureFrame = requestAnimationFrame(() => {
+    measureFrame = 0;
+    for (const cell of cells.values()) {
+      const fullHeight = cell.area.clientHeight;
+      const inline = editor?.date === cell.date && editor.kind === 'inline' ? editor.field : null;
+      const overflow = (cell.preview.scrollHeight > fullHeight + 1)
+        || (inline && inline.scrollHeight > fullHeight + 1);
+      cell.el.classList.toggle('overflow', !!overflow);
+      cell.expand.hidden = !overflow;
+    }
+  });
+}
+function clickOffset(cell, event) {
+  const line = event.target.closest('.preview-line');
+  if (!line) return cell.body?.length || 0;
+  const text = line.querySelector('.line-text');
+  const x = event.clientX, y = event.clientY;
+  const pos = document.caretPositionFromPoint?.(x,y);
+  const range = !pos && document.caretRangeFromPoint?.(x,y);
+  const node = pos?.offsetNode ?? range?.startContainer;
+  const start = Number(text.dataset.start);
+  if (node?.nodeType === Node.TEXT_NODE && text.contains(node)) {
+    return start + (pos?.offset ?? range.startOffset);
+  }
+  return x <= text.getBoundingClientRect().left ? start : start + text.textContent.length;
+}
+function onCellClick(cell, event) {
+  if (!loaded || event.target.tagName === 'TEXTAREA') return;
+  if (event.target.closest('.conflict-flag')) { afterComposition(() => openConflict(cell.date)); return; }
+  if (event.target.closest('.expand')) { afterComposition(() => openFull(cell.date)); return; }
+  const check = event.target.closest('.check');
+  if (check) {
+    afterComposition(() => {
+      finishEditor();
+      const before = cell.body;
+      writes.edit(cell.date, before, toggleTask(before, Number(check.dataset.line)));
+      updateCell(cell); syncAfterTyping();
+    });
+    return;
+  }
+  const offset = knownDates.has(cell.date) ? clickOffset(cell, event) : undefined;
+  afterComposition(() => activateDay(cell.date, offset));
+}
+function switchMonth(next) {
+  if (next === month) return;
+  finishEditor();
+  requestedEdit = null;
+  month = next;
+  mountMonth();
+  void refresh();
+  enqueueSync(month);
+}
+function editorBody(state) {
+  const value = state.field.value;
+  if (value === state.lastValue) return state.before;
+  return state.crlf ? value.replace(/\n/g, '\r\n') : value;
+}
+function commit(state) {
+  if (!state || state.composing || state.field.value === state.lastValue) return;
+  const body = editorBody(state);
+  state.lastValue = state.field.value;
+  writes.edit(state.date, state.before, body);
+  state.before = body;
+  const cell = cells.get(state.date);
+  if (cell) updateCell(cell);
+  syncAfterTyping();
+}
+function finishEditor() {
+  requestedEdit = null;
+  const state = editor;
+  if (!state || state.composing) return;
+  commit(state);
+  editor = null;
+  state.detach();
+  if (state.kind === 'inline') state.field.remove();
+  const cell = cells.get(state.date);
+  if (cell) {
+    cell.el.classList.remove('editing');
+    cell.preview.style.visibility = '';
+    updateCell(cell);
+  }
+  scheduleMeasure();
+  updateStatus();
+}
+function afterComposition(action) {
+  if (!editor?.composing) { action(); return; }
+  editor.afterComposition = action;
+  editor.field.blur();
+}
+function editField(date, kind, field, source, selection) {
+  const state = {date, kind, field, before: source, composing: false, afterComposition: null};
+  field.value = source;
+  state.lastValue = field.value;
+  state.crlf = source.includes('\r\n') && !/(^|[^\r])\n/.test(source);
+  editor = state;
+  const bindings = [];
+  function listen(type, handler) {
+    field.addEventListener(type, handler);
+    bindings.push([type, handler]);
+  }
+  state.detach = () => { for (const [type, handler] of bindings) field.removeEventListener(type, handler); };
+  listen('compositionstart', () => { state.composing = true; });
+  listen('compositionend', () => {
+    state.composing = false;
+    commit(state);
+    const next = state.afterComposition;
+    if (next) setTimeout(() => {
+      if (state !== editor || state.composing || state.afterComposition !== next) return;
+      state.afterComposition = null;
+      next();
+    }, 0);
+    else if (state.kind === 'inline' && document.activeElement !== field) deferBlur();
+  });
+  listen('input', event => {
+    if (!event.isComposing && !state.composing) commit(state);
+  });
+  function deferBlur() {
+    // WebKit can deliver the final composition/input after focusout. Keep the
+    // original textarea and its date alive through that sequence.
+    setTimeout(() => {
+      if (state === editor && !state.composing && !state.afterComposition && document.activeElement !== field) finishEditor();
+    }, 0);
+  }
+  if (kind === 'inline') listen('blur', deferBlur);
+  listen('keydown', event => {
+    if (state.composing || event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      if (kind === 'full') closeFull(false);
+      activateDay(stepDay(date, event.shiftKey ? -1 : 1));
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      if (kind === 'full') closeFull();
+      else { finishEditor(); cells.get(date)?.el.focus(); }
+    }
+  });
+  field.focus({preventScroll:true});
+  field.setSelectionRange(selection[0], selection[1]);
+  updateStatus();
+}
+function activateDay(date, offset, seed) {
+  if (!loaded) return;
+  if (editor?.kind === 'inline' && editor.date === date) {
+    editor.field.focus({preventScroll:true});
+    return;
+  }
+  finishEditor();
+  switchMonth(date.slice(0, 7));
+  const cell = cells.get(date);
+  if (!cell) return;
+  requestedEdit = null;
+  if (!knownDates.has(date)) {
+    requestedEdit = {date, offset, seed};
+    cell.el.focus({preventScroll:true});
+    return;
+  }
+  const body = seed ?? bodyFor(date);
+  const selection = Array.isArray(offset) ? offset : [offset ?? body.length, offset ?? body.length];
+  cell.el.classList.add('editing');
+  cell.preview.style.visibility = 'hidden';
+  const field = document.createElement('textarea');
+  field.className = 'inline-editor';
+  field.spellcheck = false;
+  field.setAttribute('aria-label', dateLabel(date) + '计划');
+  cell.area.insertBefore(field, cell.expand);
+  editField(date, 'inline', field, body, selection);
+  updateCell(cell);
+  scheduleMeasure();
+}
+function openFull(date) {
+  const active = editor?.date === date ? editor : null;
+  const body = active ? editorBody(active) : bodyFor(date);
+  const selection = active ? [active.field.selectionStart, active.field.selectionEnd] : [body.length, body.length];
+  finishEditor();
+  switchMonth(date.slice(0, 7));
+  $('full-title').textContent = dateLabel(date);
+  $('full').showModal();
+  editField(date, 'full', $('full-text'), body, selection);
+}
+function closeFull(returnToCell = true) {
+  if (editor?.kind !== 'full') return;
+  const {date, field} = editor;
+  const body = editorBody(editor);
+  const selection = [field.selectionStart, field.selectionEnd];
+  finishEditor();
+  $('full').close();
+  if (returnToCell) activateDay(date, selection, body);
+}
+
+function openConnection() {
+  if (!loaded) return;
+  finishEditor();
+  $('repository').value = snapshot.repo || snapshot.suggestedRepo || '';
+  $('repository').readOnly = Boolean(snapshot.repo);
+  $('access-token').value = '';
+  $('connect-submit').textContent = snapshot.repo ? '更新凭据' : '连接仓库';
+  showError($('connect-error'), '');
+  $('connection').showModal();
+  (snapshot.repo ? $('access-token') : $('repository')).focus();
+}
+$('connect-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (connecting) return;
+  const repo = $('repository').value.trim();
+  const token = $('access-token').value.trim();
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    showError($('connect-error'), '请按「用户名/仓库名」填写仓库。'); return;
+  }
+  if (!token) { showError($('connect-error'), '请填写细粒度访问令牌。'); return; }
+  connecting = true;
+  $('connect-submit').disabled = true;
+  $('connect-submit').textContent = '正在连接…';
+  showError($('connect-error'), '');
+  try {
+    await invoke('connect_repo', {repo, token});
+    $('access-token').value = '';
+    $('connection').close();
+    blockedAuth = false;
+    lastSyncError = '';
+    retryDelay = 3000;
+    confirmedRepo = '';
+    if (await refresh()) enqueueSync();
+  } catch (error) {
+    showError($('connect-error'), String(error).replaceAll(token, '••••').replace(/^AUTH_REQUIRED[:：]?\s*/, ''));
+  } finally {
+    $('connect-submit').disabled = false;
+    $('connect-submit').textContent = snapshot.repo ? '更新凭据' : '连接仓库';
+    connecting = false;
+  }
+});
+$('connection').addEventListener('close', () => { $('access-token').value = ''; });
+
+function showVersions(day) {
+  $('local-version').textContent = day.body || '（空白）';
+  $('remote-version').textContent = day.conflict.remote || '（空白）';
+}
+async function openConflict(date) {
+  finishEditor();
+  await writes.settle();
+  if (writes.draft(date) !== undefined || !(await refresh())) return;
+  const day = records.get(date);
+  if (!day?.conflict) return;
+  switchMonth(date.slice(0, 7));
+  conflictView = {date, local: day.body, remote: day.conflict.remote, sha: day.conflict.sha, revision: day.revision};
+  $('conflict-date').textContent = dateLabel(date) + '的两个版本需要合并。';
+  showVersions(day);
+  $('merge-text').value = day.body;
+  showError($('merge-error'), '');
+  $('conflict').showModal();
+}
+$('use-local').addEventListener('click', () => { $('merge-text').value = conflictView.local; });
+$('use-remote').addEventListener('click', () => { $('merge-text').value = conflictView.remote; });
+$('resolve').addEventListener('click', async () => {
+  if (!conflictView || workingOnConflict) return;
+  workingOnConflict = true;
+  const controls = $('conflict').querySelectorAll('button, textarea');
+  for (const control of controls) control.disabled = true;
+  try {
+    const {date, revision, sha} = conflictView;
+    await invoke('resolve_day', {date, body: $('merge-text').value, remoteSha: sha, revision});
+    $('conflict').close();
+    conflictView = null;
+    await refresh();
+    syncAfterTyping();
+  } catch (error) {
+    await refresh();
+    const day = records.get(conflictView.date);
+    if (day?.conflict && (day.revision !== conflictView.revision || day.conflict.sha !== conflictView.sha)) {
+      conflictView = {date: day.date, local: day.body, remote: day.conflict.remote, sha: day.conflict.sha, revision: day.revision};
+      showVersions(day);
+      showError($('merge-error'), '版本已更新。请对照上方最新内容，检查合并结果后再确认。');
+    } else {
+      showError($('merge-error'), String(error));
+    }
+  } finally {
+    for (const control of controls) control.disabled = false;
+    workingOnConflict = false;
+  }
+});
+function closeDialog(dialog) {
+  if (dialog.id === 'full') afterComposition(closeFull);
+  else if (dialog.id === 'connection' && !connecting) dialog.close();
+  else if (dialog.id === 'conflict' && !workingOnConflict) { dialog.close(); conflictView = null; }
+}
+for (const dialog of document.querySelectorAll('dialog')) {
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    if (!editor?.composing) closeDialog(dialog);
+  });
+  for (const button of dialog.querySelectorAll('[data-close]')) {
+    button.addEventListener('click', () => closeDialog(dialog));
+  }
+}
+$('settings').addEventListener('click', () => afterComposition(openConnection));
+$('prev').addEventListener('click', () => afterComposition(() => switchMonth(stepMonth(month, -1))));
+$('next').addEventListener('click', () => afterComposition(() => switchMonth(stepMonth(month, 1))));
+$('today').addEventListener('click', () => afterComposition(() => {
+  const now = dateKey(new Date());
+  finishEditor();
+  if (today !== now) { today = now; mountMonth(); }
+  switchMonth(today.slice(0, 7));
+  cells.get(today)?.el.focus({preventScroll: true});
+}));
+$('retry').addEventListener('click', async () => {
+  if (statusAction === 'local') { writes.retry(); if (await writes.settle()) syncAfterTyping(); }
+  else if (statusAction === 'read') { if (await refresh()) enqueueSync(); }
+  else if (statusAction === 'auth') afterComposition(openConnection);
+  else if (statusAction === 'sync') enqueueSync();
+  else if (statusAction === 'conflict') {
+    const date = [...conflictedDates].sort()[0];
+    if (date) afterComposition(() => openConflict(date));
+  }
+});
+let midnightTimer;
+function updateToday() {
+  const time = new Date();
+  const now = dateKey(time);
+  if (today !== now) {
+    const oldMonth = today.slice(0, 7);
+    today = now;
+    if (month === oldMonth && now.slice(0, 7) !== month && !editor && !document.querySelector('dialog[open]')) {
+      switchMonth(now.slice(0, 7));
+    }
+    for (const cell of cells.values()) {
+      const current = cell.date === now;
+      cell.el.querySelector('.day-number').classList.toggle('current', current);
+      if (current) cell.el.setAttribute('aria-current', 'date');
+      else cell.el.removeAttribute('aria-current');
+    }
+  }
+  const next = new Date(time);
+  next.setHours(24, 0, 0, 0);
+  clearTimeout(midnightTimer);
+  midnightTimer = setTimeout(updateToday, Math.max(100, next - time + 25));
+}
+function resume() {
+  updateToday();
+  if (readError) refresh().then(ok => { if (ok) enqueueSync(); });
+  else enqueueSync();
+}
+window.addEventListener('online', resume);
+window.addEventListener('focus', resume);
+window.addEventListener('offline', updateStatus);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
+new ResizeObserver(scheduleMeasure).observe($('days'));
+document.fonts.ready.then(scheduleMeasure);
+
+window.riliPrepareClose = async () => {
+  if (editor?.composing) {
+    const input = editor.field;
+    const ended = new Promise(resolve => {
+      const finish = () => { clearTimeout(timer); input.removeEventListener('compositionend', finish); resolve(); };
+      const timer = setTimeout(finish, 600);
+      input.addEventListener('compositionend', finish, {once:true});
+    });
+    input.blur();
+    await ended;
+    if (editor?.composing) return false;
+  }
+  commit(editor);
+  if (workingOnConflict || connecting) return false;
+  return writes.settle();
+};
+mountMonth();
+updateToday();
+async function initialize() {
+  try { await window.__TAURI__.event.listen('calendar-changed', scheduleRead); }
+  catch { /* The initial read also reports a missing desktop connection. */ }
+  if (await refresh()) enqueueSync();
+}
+void initialize();

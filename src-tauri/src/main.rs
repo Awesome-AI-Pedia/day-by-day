@@ -1,0 +1,246 @@
+mod github;
+mod store;
+mod sync;
+
+use anyhow::{bail, Result};
+use github::{load_token, save_token, Github};
+use serde::Serialize;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
+use store::{Day, Store};
+use sync::{lock, synchronize, validate_month};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+
+struct Calendar {
+    store: Mutex<Store>,
+    // A single remote writer, including when credentials are being changed.
+    network: Mutex<()>,
+    closing: AtomicBool,
+}
+
+#[derive(Serialize)]
+struct Snapshot {
+    days: Vec<Day>,
+    repo: Option<String>,
+    #[serde(rename = "suggestedRepo")]
+    suggested_repo: Option<&'static str>,
+    pending: usize,
+    conflicts: usize,
+}
+
+fn message(error: anyhow::Error) -> String {
+    if github::needs_reconnect(&error) {
+        format!("AUTH_REQUIRED 请重新连接 GitHub。{error}")
+    } else {
+        format!("{error:#}")
+    }
+}
+
+#[tauri::command(async)]
+fn snapshot(
+    state: State<Calendar>,
+    start: Option<String>,
+    end: Option<String>,
+) -> Result<Snapshot, String> {
+    (|| {
+        let db = lock(&state.store)?;
+        let days = db.window(
+            start.as_deref().unwrap_or("0001-01-01"),
+            end.as_deref().unwrap_or("9999-12-31"),
+        )?;
+        let (pending, conflicts) = db.counts()?;
+        Ok(Snapshot {
+            pending,
+            conflicts,
+            days,
+            repo: db.repo()?,
+            suggested_repo: option_env!("RILI_DEFAULT_REPO"),
+        })
+    })()
+    .map_err(message)
+}
+
+#[tauri::command(async)]
+fn save_day(
+    app: AppHandle,
+    state: State<Calendar>,
+    date: String,
+    before: String,
+    body: String,
+) -> Result<(), String> {
+    lock(&state.store)
+        .and_then(|db| db.edit(&date, &before, &body))
+        .map_err(message)?;
+    let _ = app.emit("calendar-changed", ());
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn resolve_day(
+    app: AppHandle,
+    state: State<Calendar>,
+    date: String,
+    body: String,
+    remote_sha: Option<String>,
+    revision: i64,
+) -> Result<(), String> {
+    lock(&state.store)
+        .and_then(|db| db.resolve_at_revision(&date, &body, remote_sha.as_deref(), revision))
+        .map_err(message)?;
+    let _ = app.emit("calendar-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn connect_repo(app: AppHandle, repo: String, token: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        let state = app.state::<Calendar>();
+        let _serial = lock(&state.network)?;
+        let repo = repo.trim().to_ascii_lowercase();
+        if lock(&state.store)?
+            .repo()?
+            .is_some_and(|bound| !bound.eq_ignore_ascii_case(&repo))
+        {
+            bail!("本机月历已绑定其他仓库，请填写原仓库名称");
+        }
+        let token = token.trim();
+        let remote = Github::new(&repo, token)?;
+        remote.validate_private()?;
+        save_token(&repo, token)?;
+        lock(&state.store)?.bind(&repo)?;
+        let _ = app.emit("calendar-changed", ());
+        Ok(())
+    })
+    .await
+    .map_err(|_| "连接 GitHub 的任务意外中断".to_string())?
+    .map_err(message)
+}
+
+#[tauri::command]
+async fn sync_month(app: AppHandle, month: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        validate_month(&month)?;
+        let state = app.state::<Calendar>();
+        let _serial = lock(&state.network)?;
+        let Some(repo) = lock(&state.store)?.repo()? else {
+            return Ok(());
+        };
+        let token = load_token(&repo)?;
+        let remote = Github::new(&repo, &token)?;
+        remote.validate_private()?;
+        let result = synchronize(&state.store, &remote, &month);
+        // Pulls and writes completed before a later error are already durable.
+        let _ = app.emit("calendar-changed", ());
+        result
+    })
+    .await
+    .map_err(|_| "同步任务意外中断，本地记录仍保留".to_string())?
+    .map_err(message)
+}
+
+#[tauri::command]
+fn finish_close(app: AppHandle) {
+    app.state::<Calendar>()
+        .closing
+        .store(true, Ordering::Release);
+    app.exit(0);
+}
+
+fn flush_before_close(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval(
+            r#"
+            (async () => {
+                if (window.__riliClosing) return;
+                window.__riliClosing = true;
+                try {
+                    if (!window.riliPrepareClose || await window.riliPrepareClose()) {
+                        await window.__TAURI__.core.invoke('finish_close');
+                    }
+                } finally { window.__riliClosing = false; }
+            })()
+        "#,
+        );
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let directory = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&directory)?;
+            let store = Store::open(&directory.join("calendar.sqlite3"))?;
+            app.manage(Calendar {
+                store: Mutex::new(store),
+                network: Mutex::new(()),
+                closing: AtomicBool::new(false),
+            });
+            Ok(())
+        })
+        .menu(|app| {
+            use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+            let quit = MenuItemBuilder::with_id("quit-calendar", "退出月历")
+                .accelerator("CmdOrCtrl+Q")
+                .build(app)?;
+            let application = SubmenuBuilder::new(app, "月历")
+                .hide_with_text("隐藏月历")
+                .separator()
+                .item(&quit)
+                .build()?;
+            let edit = SubmenuBuilder::new(app, "编辑")
+                .undo_with_text("撤销")
+                .redo_with_text("重做")
+                .separator()
+                .cut_with_text("剪切")
+                .copy_with_text("复制")
+                .paste_with_text("粘贴")
+                .select_all_with_text("全选")
+                .build()?;
+            let window = SubmenuBuilder::new(app, "窗口")
+                .minimize_with_text("最小化")
+                .close_window_with_text("关闭窗口")
+                .build()?;
+            MenuBuilder::new(app)
+                .items(&[&application, &edit, &window])
+                .build()
+        })
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "quit-calendar" {
+                flush_before_close(app);
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            save_day,
+            resolve_day,
+            connect_repo,
+            sync_month,
+            finish_close
+        ])
+        .build(tauri::generate_context!())
+        .expect("月历启动失败")
+        .run(|app, event| {
+            if app
+                .try_state::<Calendar>()
+                .is_some_and(|calendar| calendar.closing.load(Ordering::Acquire))
+            {
+                return;
+            }
+            match event {
+                RunEvent::WindowEvent {
+                    event: WindowEvent::CloseRequested { api, .. },
+                    ..
+                } => {
+                    api.prevent_close();
+                    flush_before_close(app);
+                }
+                RunEvent::ExitRequested { api, .. } if app.get_webview_window("main").is_some() => {
+                    api.prevent_exit();
+                    flush_before_close(app);
+                }
+                _ => {}
+            }
+        });
+}

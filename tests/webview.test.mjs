@@ -1,0 +1,248 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createServer} from 'node:http';
+import {access, mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const web = fileURLToPath(new URL('../web/', import.meta.url));
+const chrome = process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const available = await access(chrome).then(() => true, () => false);
+
+async function browser(t) {
+  const folder = await mkdtemp(path.join(tmpdir(), 'rili-web-'));
+  const server = createServer(async (req, res) => {
+    const name = new URL(req.url, 'http://localhost').pathname.slice(1);
+    const file = name || 'index.html';
+    if (file.includes('/') || !/^[\w.-]+$/.test(file)) { res.writeHead(404).end(); return; }
+    try {
+      const contents = await readFile(path.join(web, file));
+      const type = file.endsWith('.html') ? 'text/html' : file.endsWith('.css') ? 'text/css' : 'application/javascript';
+      res.writeHead(200, {'Content-Type': type + '; charset=utf-8'}).end(contents);
+    } catch { res.writeHead(404).end(); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const proc = spawn(chrome, ['--headless', '--disable-gpu', '--disable-background-networking',
+    '--disable-extensions', '--no-first-run', '--remote-debugging-port=0',
+    '--user-data-dir=' + folder, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
+  t.after(async () => {
+    if (proc.exitCode === null && !proc.signalCode) { proc.kill(); await once(proc, 'exit'); }
+    await rm(folder, {force: true, recursive: true, maxRetries: 4, retryDelay: 120});
+  });
+  const port = await new Promise((resolve, reject) => {
+    let log = '';
+    proc.stderr.on('data', chunk => {
+      log += chunk;
+      const result = /DevTools listening on ws:\/\/127.0.0.1:(\d+)/.exec(log);
+      if (result) resolve(result[1]);
+    });
+    proc.once('exit', () => reject(Error('Chrome exited before initialization')));
+  });
+  const tabs = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+  const ws = new WebSocket(tabs.find(tab => tab.type === 'page').webSocketDebuggerUrl);
+  await new Promise(resolve => ws.addEventListener('open', resolve, {once: true}));
+  t.after(() => ws.close());
+  const pending = new Map();
+  const errors = [];
+  let id = 0;
+  ws.addEventListener('message', event => {
+    const msg = JSON.parse(event.data);
+    if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+    const callback = pending.get(msg.id);
+    if (callback) { pending.delete(msg.id); callback(msg); }
+  });
+  function command(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const next = ++id;
+      pending.set(next, msg => msg.error ? reject(Error(msg.error.message)) : resolve(msg.result));
+      ws.send(JSON.stringify({method, params, id: next}));
+    });
+  }
+  async function evaluate(expression) {
+    const value = await command('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
+    if (value.exceptionDetails) throw Error(value.exceptionDetails.exception?.description || value.exceptionDetails.text);
+    return value.result.value;
+  }
+  async function until(predicate) {
+    for (let n = 0; n < 100; n++) {
+      if (await evaluate(predicate)) return;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.fail('未达到预期界面状态 ' + predicate + '\n' + errors.join('\n') + '\n' + await evaluate("JSON.stringify([document.title, document.querySelector('#status')?.textContent, window.fixture?.calls.map(c=>c.name)])"));
+  }
+  await command('Page.enable');
+  await command('Runtime.enable');
+  const url = 'http://127.0.0.1:' + server.address().port;
+  return {evaluate, command, until, url};
+}
+
+const bootstrap = `(() => {
+  const NativeDate = Date;
+  window.clockDate = [2026, 7, 16, 12];
+  const nativeTimeout = window.setTimeout;
+  window.setTimeout = (callback, milliseconds, ...args) => {
+    if (milliseconds > 60000) window.midnight = callback;
+    return nativeTimeout(callback, milliseconds, ...args);
+  };
+  window.Date = class extends NativeDate {
+    constructor(...args) { super(...(args.length ? args : window.clockDate)); }
+  };
+  const fixture = window.fixture = {rows: new Map(), calls: [], failures: false};
+  fixture.rows.set('2026-08-31', {date: '2026-08-31', body: 'first line', revision: 1, conflict: null});
+  window.__TAURI__ = {event: {listen: async(name, cb) => { fixture.changed = cb; return () => {}; }},
+    core: {invoke: async(name, data = {}) => {
+      fixture.calls.push({name, data});
+      if (name === 'snapshot') return {days: [...fixture.rows.values()], repo: fixture.repo ?? 'me/calendar', suggestedRepo: 'test/suggested', pending: 0, conflicts: 0};
+      if (name === 'sync_month' && fixture.syncError) throw Error(fixture.syncError);
+      if (name === 'connect_repo') fixture.repo = data.repo;
+      if (name === 'save_day') {
+        if (fixture.failures) throw Error('disk');
+        fixture.rows.set(data.date, {date:data.date, body:data.body, revision:2, conflict:null});
+      }
+      if (name === 'resolve_day') fixture.rows.set(data.date, {date:data.date, body:data.body, revision:3, conflict:null});
+    }}};
+  window.day = date => document.querySelector('[data-date="' + date + '"]');
+  window.type = value => { const el = document.activeElement; el.value = value; el.dispatchEvent(new InputEvent('input', {bubbles:true})); };
+  window.key = (key, shiftKey=false) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key,shiftKey,bubbles:true,cancelable:true}));
+})()`;
+
+test('月历格内编辑、跨月、拼音组词、全文、待办、保存失败和冲突处理', {skip: !available, timeout: 35000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  await command('Emulation.setDeviceMetricsOverride', {width:1280, height:800, deviceScaleFactor:1, mobile:false});
+  await command('Page.addScriptToEvaluateOnNewDocument', {source: bootstrap});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c => c.name === 'sync_month')");
+  assert.equal(await evaluate("document.querySelectorAll('[data-date]').length"), 42);
+  assert.ok(await evaluate("day('2026-08-31').querySelector('.day-content').clientHeight >= 3 * parseFloat(getComputedStyle(day('2026-08-31').querySelector('.day-content')).lineHeight)"));
+
+  await evaluate("day('2026-08-31').click(); const e=document.activeElement; e.dispatchEvent(new CompositionEvent('compositionstart')); type('输入中'); key('Tab')");
+  assert.equal(await evaluate("fixture.calls.filter(c=>c.name==='save_day').length"), 0);
+  await evaluate("type('下班取蛋糕'); e.dispatchEvent(new CompositionEvent('compositionend')); key('Tab'); type('记得带蜡烛')");
+  await until("fixture.rows.get('2026-09-01')?.body === '记得带蜡烛'");
+  assert.equal(await evaluate("fixture.rows.get('2026-08-31').body"), '下班取蛋糕');
+
+  await evaluate("key('Tab',true); type('一\\n二\\n三\\n四\\n五\\n六\\n七\\n八');");
+  await until("!day('2026-08-31').querySelector('.expand').hidden");
+  const height = await evaluate("day('2026-08-31').offsetHeight");
+  await evaluate("day('2026-08-31').querySelector('.expand').click(); type('- [ ] 取花\\n二\\n三\\n四\\n五\\n六\\n七\\n已改'); key('Escape')");
+  await until("fixture.rows.get('2026-08-31')?.body.endsWith('已改') && !document.querySelector('dialog[open]')");
+  assert.equal(await evaluate("day('2026-08-31').offsetHeight"), height);
+  await evaluate("document.activeElement.blur()");
+  await until("!!day('2026-08-31').querySelector('[role=checkbox]')");
+  await evaluate("day('2026-08-31').querySelector('[role=checkbox]').click()");
+  await until("fixture.rows.get('2026-08-31').body.startsWith('- [x]')");
+
+  await evaluate("fixture.failures=true; day('2026-08-13').click(); type('草稿');");
+  await until("document.querySelector('#status').textContent.includes('本机保存失败')");
+  assert.equal(await evaluate("riliPrepareClose()"),false);
+  await evaluate("fixture.failures=false; document.querySelector('#retry').click()");
+  await until("fixture.rows.get('2026-08-13')?.body==='草稿'");
+
+  await evaluate("fixture.rows.set('2026-08-14',{date:'2026-08-14',body:'本机',revision:2,conflict:{remote:'远端',sha:'abc'}}); fixture.changed()");
+  await until("!day('2026-08-14').querySelector('.conflict-flag').hidden");
+  await evaluate("day('2026-08-14').querySelector('.conflict-flag').click()");
+  await until("document.querySelector('#conflict').open");
+  await evaluate("document.querySelector('#merge-text').value='两种计划'; document.querySelector('#resolve').click()");
+  await until("fixture.rows.get('2026-08-14').body==='两种计划'");
+  assert.equal(await evaluate("fixture.calls.find(c=>c.name==='resolve_day').data.remoteSha"), 'abc');
+  assert.equal(await evaluate("riliPrepareClose()"),true);
+});
+
+
+test('点已有文字定位光标，切格时延迟的输入法提交仍写回原日期', {skip: !available, timeout: 20000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument', {source: bootstrap});
+  await command('Page.navigate', {url});
+  await until("!!day('2026-08-31')?.querySelector('.line-text')");
+  const point = await evaluate(`(() => {
+    const el=day('2026-08-31').querySelector('.line-text').firstChild;
+    const range=document.createRange(); range.setStart(el,4); range.setEnd(el,5);
+    const box=range.getBoundingClientRect(); return {x:box.left+0.1,y:box.top+box.height/2};
+  })()`);
+  await command('Input.dispatchMouseEvent', {type:'mousePressed', ...point, button:'left', clickCount:1});
+  await command('Input.dispatchMouseEvent', {type:'mouseReleased', ...point, button:'left', clickCount:1});
+  assert.equal(await evaluate("document.activeElement.selectionStart"), 4);
+  await evaluate("const original=document.activeElement; original.dispatchEvent(new CompositionEvent('compositionstart')); type('拼'); day('2026-08-12').click(); original.value='拼音'; original.dispatchEvent(new CompositionEvent('compositionend'));");
+  await until("fixture.rows.get('2026-08-31').body==='拼音' && document.activeElement.closest('[data-date]')?.dataset.date==='2026-08-12'");
+});
+
+test('节名、连休、补班、普通周末与跨午夜的今天标记', {skip: !available, timeout: 20000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument', {source: bootstrap});
+  await command('Page.navigate', {url});
+  await until("document.querySelector('[aria-current=date]')?.dataset.date==='2026-08-16'");
+  assert.ok(await evaluate("day('2026-08-16').classList.contains('weekend')"));
+  await evaluate("clockDate=[2026,7,17,0]; midnight()");
+  assert.equal(await evaluate("document.querySelector('[aria-current=date]').dataset.date"),'2026-08-17');
+  await evaluate("document.querySelector('#next').click(); document.querySelector('#next').click()");
+  assert.ok(await evaluate("day('2026-10-01').querySelector('.holiday-mark').textContent.includes('国庆')"));
+  assert.ok(await evaluate("day('2026-10-01').getAttribute('aria-label').includes('国庆')"));
+  assert.ok(await evaluate("Array.from(document.querySelectorAll('.day[data-kind=rest] .holiday-mark')).some(el=>el.textContent==='休')"));
+  assert.ok(await evaluate("Array.from(document.querySelectorAll('.day[data-kind=work]')).some(el=>!el.classList.contains('weekend') && el.querySelector('.holiday-mark').textContent==='班')"));
+  await command('Emulation.setDeviceMetricsOverride', {width:360, height:640, deviceScaleFactor:1, mobile:false});
+  assert.ok(await evaluate("document.documentElement.scrollWidth<=360"));
+  await evaluate("clockDate=[2028,1,1,12]; document.querySelector('#today').click()");
+  await until("document.querySelector('#hint').textContent==='该年份仅标周末'");
+});
+
+test('连接建议、更新凭据、认证失败、重试和离线状态', {skip: !available, timeout: 20000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument', {source: bootstrap + "; fixture.repo=''"});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c=>c.name==='snapshot') && !!document.querySelector('#settings')");
+  await evaluate("document.querySelector('#settings').click()");
+  assert.equal(await evaluate("document.querySelector('#repository').value"), 'test/suggested');
+  await evaluate("document.querySelector('#access-token').value='fake-test'; document.querySelector('#connect-submit').click()");
+  await until("document.querySelector('#status').textContent==='已同步'");
+  await evaluate("fixture.syncError='AUTH_REQUIRED'; window.dispatchEvent(new Event('focus'))");
+  await until("document.querySelector('#retry').textContent==='重新连接 GitHub'");
+  await evaluate("document.querySelector('#retry').click()");
+  assert.ok(await evaluate("document.querySelector('#repository').readOnly"));
+  assert.equal(await evaluate("document.querySelector('#access-token').value"), '');
+  await evaluate("fixture.syncError='timeout'; document.querySelector('#access-token').value='replacement'; document.querySelector('#connect-submit').click()");
+  await until("document.querySelector('#status').textContent.includes('同步失败')");
+  await evaluate("fixture.syncError=''; document.querySelector('#retry').click()");
+  await until("document.querySelector('#status').textContent==='已同步'");
+  await evaluate("Object.defineProperty(navigator,'onLine',{configurable:true,value:false}); window.dispatchEvent(new Event('offline'))");
+  assert.ok(await evaluate("document.querySelector('#status').textContent.includes('离线')"));
+});
+
+test('跨月发送网格区间；未读目标等待读取后定位，迟到的上月结果不能覆盖正文', {skip: !available, timeout: 20000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  // May 31 ends its month on Sunday. June 1 is outside the May snapshot.
+  const scoped = `; clockDate=[2026,4,31,12];
+    const baseInvoke=__TAURI__.core.invoke;
+    __TAURI__.core.invoke=async(name,data={})=>{
+      if (name!=='snapshot') return baseInvoke(name,data);
+      const result=await baseInvoke(name,data);
+      if (data.start==='2026-06-01') await new Promise(resolve=>fixture.nextRead=resolve);
+      result.days=[{date:'2026-06-01',body:'先前的计划',revision:1,conflict:null}]
+        .filter(day=>day.date>=data.start && day.date<=data.end);
+      return result;
+    };`;
+  await command('Page.addScriptToEvaluateOnNewDocument', {source: bootstrap + scoped});
+  await command('Page.navigate', {url});
+  await until("document.querySelector('#status')?.textContent==='已同步'");
+  assert.deepEqual(await evaluate("fixture.calls.find(c=>c.name==='snapshot').data"), {start:'2026-04-27',end:'2026-05-31'});
+  await evaluate("day('2026-05-31').click(); key('Tab')");
+  assert.notEqual(await evaluate("document.activeElement.tagName"),'TEXTAREA');
+  await until("!!fixture.nextRead");
+  await evaluate("fixture.nextRead()");
+  await until("document.activeElement.value==='先前的计划' && document.activeElement.closest('[data-date]')?.dataset.date==='2026-06-01'");
+  await evaluate("document.querySelector('#prev').click(); fixture.nextRead();");
+  await until("document.querySelector('#month').textContent==='五月' && !day('2026-06-01')");
+});
+
+test('只查看多行计划不会修改既有的 CRLF 正文', {skip: !available, timeout: 20000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument', {source: bootstrap + "; fixture.rows.get('2026-08-31').body='一\\r\\n二'"});
+  await command('Page.navigate', {url});
+  await until("day('2026-08-31')?.querySelectorAll('.line-text').length===2");
+  await evaluate("day('2026-08-31').click(); key('Escape')");
+  assert.equal(await evaluate("fixture.calls.filter(c=>c.name==='save_day').length"),0);
+});

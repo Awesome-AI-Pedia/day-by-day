@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>月历</title>
+  <link rel="stylesheet" href="./calendar.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <main class="page">
+    <header class="masthead">
+      <h1 id="heading"><span id="year"></span><span id="month"></span></h1>
+      <nav class="navigation" aria-label="月份导航">
+        <button id="prev" aria-label="上个月" title="上个月"><i class="arrow left"></i></button>
+        <button id="today">今天</button>
+        <button id="next" aria-label="下个月" title="下个月"><i class="arrow"></i></button>
+      </nav>
+      <button id="settings" class="settings" aria-haspopup="dialog"><span class="sliders" aria-hidden="true"><i></i><i></i></span>同步设置</button>
+    </header>
+    <section class="sheet" aria-labelledby="heading">
+      <div class="weekdays" aria-hidden="true">
+        <span>周一</span><span>周二</span><span>周三</span><span>周四</span><span>周五</span><span>周六</span><span>周日</span>
+      </div>
+      <div id="days" role="group" aria-label="日期"></div>
+    </section>
+    <footer class="foot">
+      <div class="save-state"><i id="lamp" aria-hidden="true"></i><span id="status" role="status" aria-live="polite">正在读取本机月历</span><button id="retry" class="link" hidden>重试</button></div>
+      <span id="hint">点击日期写计划</span>
+    </footer>
+  </main>
+
+  <dialog id="connection" aria-labelledby="connect-title">
+    <form id="connect-form" class="panel">
+      <header><h2 id="connect-title">同步设置</h2><button type="button" class="dismiss" data-close aria-label="关闭"></button></header>
+      <p>通过专用的 GitHub 私有仓库，在几台 Mac 之间同步月历。</p>
+      <label for="repository">私有仓库</label><input id="repository" placeholder="用户名/仓库名" autocapitalize="off" spellcheck="false" required>
+      <label for="access-token">细粒度访问令牌</label><input id="access-token" type="password" autocomplete="off" spellcheck="false" required>
+      <p class="field-note">选择上面的仓库，授予 Contents 读写权限。令牌保存在本机钥匙串。</p>
+      <p class="error" id="connect-error" role="alert" hidden></p>
+      <div class="actions"><button type="button" data-close>取消</button><button type="submit" id="connect-submit" class="primary">连接仓库</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="full" class="full" aria-labelledby="full-title">
+    <div class="panel"><header><h2 id="full-title"></h2><button class="dismiss" data-close aria-label="收起全文" title="收起全文（Esc）"></button></header>
+    <textarea id="full-text" aria-label="当日完整计划" spellcheck="false"></textarea>
+    <div class="full-foot"><span id="full-status" role="status"></span><button data-close>收起全文</button></div></div>
+  </dialog>
+
+  <dialog id="conflict" class="conflict" aria-labelledby="conflict-title">
+    <div class="panel"><header><h2 id="conflict-title">合并当日计划</h2><button class="dismiss" data-close aria-label="关闭"></button></header>
+      <p id="conflict-date"></p>
+      <div class="versions">
+        <section><h3>本机版本</h3><pre id="local-version"></pre><button id="use-local" class="link">采用本机版本</button></section>
+        <section><h3>GitHub 版本</h3><pre id="remote-version"></pre><button id="use-remote" class="link">采用 GitHub 版本</button></section>
+      </div>
+      <label for="merge-text">合并结果</label><textarea id="merge-text" spellcheck="false"></textarea>
+      <p class="error" id="merge-error" role="alert" hidden></p>
+      <div class="actions"><button data-close>稍后处理</button><button id="resolve" class="primary">确认合并</button></div>
+    </div>
+  </dialog>
+</body>
+</html>
