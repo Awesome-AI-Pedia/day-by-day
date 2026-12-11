@@ -171,7 +171,11 @@ void main() {
 `;
 
 const UNDER_FS = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTex;
 uniform float uAspect;
 uniform float uProgress;
@@ -200,7 +204,7 @@ void main() {
   float pAxis = mix(minProj - 0.001, maxProj + 3.14159265 * uRadius + 0.14, uProgress);
 
   float u = pAxis - dot(vPos, n);
-  float shadowVis = smoothstep(0.0, 0.04, uProgress) * smoothstep(1.0, 0.86, uProgress);
+  float shadowVis = smoothstep(0.0, 0.04, uProgress) * (1.0 - smoothstep(0.86, 1.0, uProgress));
 
   // Dual exponential decay shadow along the crease line
   float distBehind = max(0.0, u);
@@ -212,8 +216,9 @@ void main() {
   // Ambient brightness lifts smoothly from 0.94 to 1.0 as top page clears
   float ambient = mix(0.94, 1.0, smoothstep(0.0, 0.85, uProgress));
   vec3 rgb = texCol.rgb * ambient * (1.0 - shadow);
+  float outA = clamp(texCol.a * mask, 0.0, 1.0);
 
-  gl_FragColor = vec4(rgb, texCol.a * mask);
+  gl_FragColor = vec4(rgb * outA, outA);
 }
 `;
 
@@ -279,7 +284,11 @@ void main() {
 `;
 
 const CURL_FS = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTex;
 uniform float uAspect;
 uniform float uProgress;
@@ -304,29 +313,33 @@ void main() {
 
   vec4 texCol = texture2D(uTex, vUv);
   vec3 L = normalize(vec3(0.18, 0.45, 0.88));
-  vec3 N = normalize(gl_FrontFacing ? vNormal : -vNormal);
+  float nLen = length(vNormal);
+  vec3 baseN = nLen > 0.0001 ? (vNormal / nLen) : vec3(0.0, 0.0, 1.0);
+  vec3 N = gl_FrontFacing ? baseN : -baseN;
   float ndl = max(dot(N, L), 0.0);
 
   vec3 color;
   float alpha = texCol.a;
+  float safeBend = clamp(vBend, 0.0, 1.0);
 
   if (gl_FrontFacing) {
     // Crisp front face with soft diffuse and warm bend specular
     float shade = 0.86 + 0.14 * ndl;
-    float spec = pow(max(vBend, 0.0), 2.2) * mix(0.045, 0.025, uDarkMode);
+    float spec = (safeBend > 0.001 ? pow(safeBend, 2.2) : 0.0) * mix(0.045, 0.025, uDarkMode);
     color = texCol.rgb * shade + vec3(1.0, 0.98, 0.93) * spec;
   } else {
     // Paper back with 10.5% bleed-through + curved apex highlight
     vec3 backPaper = mix(uBackColor, texCol.rgb, 0.105);
     float shade = 0.78 + 0.22 * ndl;
-    float apexSpec = pow(max(vBend, 0.0), 1.55) * mix(0.135, 0.09, uDarkMode);
+    float apexSpec = (safeBend > 0.001 ? pow(safeBend, 1.55) : 0.0) * mix(0.135, 0.09, uDarkMode);
     color = backPaper * shade + vec3(1.0, 0.99, 0.96) * apexSpec;
     alpha = max(alpha, 0.94);
   }
 
   // Smooth edge fade out in p in [0.84, 1.0]
-  float edgeFade = smoothstep(1.0, 0.84, uProgress);
-  gl_FragColor = vec4(color, alpha * mask * edgeFade);
+  float edgeFade = 1.0 - smoothstep(0.84, 1.0, uProgress);
+  float outA = clamp(alpha * mask * edgeFade, 0.0, 1.0);
+  gl_FragColor = vec4(color * outA, outA);
 }
 `;
 
@@ -390,17 +403,14 @@ function buildGridGeometry(nx, ny) {
 }
 
 function createWebGLBackend(canvas) {
-  const gl = canvas.getContext('webgl', {
+  const glAttrs = {
     alpha: true,
     antialias: true,
-    premultipliedAlpha: false,
+    premultipliedAlpha: true,
+    preserveDrawingBuffer: true,
     depth: true,
-  }) || canvas.getContext('experimental-webgl', {
-    alpha: true,
-    antialias: true,
-    premultipliedAlpha: false,
-    depth: true,
-  });
+  };
+  const gl = canvas.getContext('webgl', glAttrs) || canvas.getContext('experimental-webgl', glAttrs);
   if (!gl) return null;
 
   const underProg = createProgram(gl, UNDER_VS, UNDER_FS);
@@ -463,6 +473,7 @@ function createWebGLBackend(canvas) {
   };
 
   let lost = false;
+  let verified = false;
   canvas.addEventListener('webglcontextlost', event => {
     event.preventDefault();
     lost = true;
@@ -472,6 +483,7 @@ function createWebGLBackend(canvas) {
     if (lost || !source) return;
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
   }
 
@@ -505,7 +517,7 @@ function createWebGLBackend(canvas) {
       const dark = darkMode ? 1.0 : 0.0;
 
       gl.enable(gl.BLEND);
-      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
       // 1. Underlying month page with dynamic crease shadow
       gl.disable(gl.DEPTH_TEST);
@@ -553,6 +565,17 @@ function createWebGLBackend(canvas) {
       }
       gl.uniform1f(uCurl.uDarkMode, dark);
       gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
+
+      if (!verified && progress < 0.8 && canvasWidth >= 4 && canvasHeight >= 4) {
+        verified = true;
+        const px = new Uint8Array(4);
+        gl.readPixels(canvasWidth >> 1, canvasHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        if (gl.getError() !== gl.NO_ERROR || px[3] === 0) {
+          lost = true;
+          return false;
+        }
+      }
+      return true;
     },
     dispose() {
       gl.deleteBuffer(quadBuf);
@@ -562,6 +585,7 @@ function createWebGLBackend(canvas) {
       gl.deleteTexture(texUnder);
       gl.deleteProgram(underProg);
       gl.deleteProgram(curlProg);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
     },
   };
 }
@@ -700,26 +724,60 @@ function create2DBackend(canvas) {
   };
 }
 
-export function createPageCurlRenderer(canvas) {
-  let backend = createWebGLBackend(canvas) || create2DBackend(canvas);
+function swapToFreshCanvas(oldCanvas, onReplaceCanvas) {
+  const fresh = document.createElement('canvas');
+  fresh.className = oldCanvas.className;
+  fresh.width = oldCanvas.width;
+  fresh.height = oldCanvas.height;
+  if (oldCanvas.parentNode) {
+    oldCanvas.replaceWith(fresh);
+  }
+  onReplaceCanvas?.(fresh);
+  return fresh;
+}
+
+export function createPageCurlRenderer(canvas, onReplaceCanvas) {
+  let activeCanvas = canvas;
+  let backend = createWebGLBackend(activeCanvas);
+  if (!backend) {
+    // A canvas that already tried getContext('webgl') can never create a 2D context.
+    activeCanvas = swapToFreshCanvas(activeCanvas, onReplaceCanvas);
+    backend = create2DBackend(activeCanvas);
+  }
+  let lastActiveTex = null;
+  let lastUnderTex = null;
+
+  function fallbackTo2D() {
+    backend.dispose();
+    activeCanvas = swapToFreshCanvas(activeCanvas, onReplaceCanvas);
+    backend = create2DBackend(activeCanvas);
+    if (lastActiveTex || lastUnderTex) {
+      backend.setTextures(lastActiveTex, lastUnderTex);
+    }
+  }
+
   return {
     get engine() {
       return backend.engine;
     },
-    setTextures(activeCanvas, underCanvas) {
-      if (backend.isLost()) {
-        backend = create2DBackend(canvas);
-      }
-      backend.setTextures(activeCanvas, underCanvas);
+    setTextures(activeTex, underTex) {
+      lastActiveTex = activeTex;
+      lastUnderTex = underTex;
+      if (backend.isLost()) fallbackTo2D();
+      backend.setTextures(activeTex, underTex);
     },
     render(params) {
-      if (backend.isLost()) {
-        backend = create2DBackend(canvas);
+      if (backend.isLost()) fallbackTo2D();
+      const ok = backend.render(params);
+      if (ok === false && backend.engine === 'webgl') {
+        fallbackTo2D();
+        backend.render(params);
       }
-      backend.render(params);
     },
     dispose() {
       backend.dispose();
+      lastActiveTex = null;
+      lastUnderTex = null;
     },
   };
 }
