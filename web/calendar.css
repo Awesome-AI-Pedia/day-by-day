@@ -15,6 +15,11 @@
   font-synthesis: none;
 }
 * { box-sizing: border-box; }
+html, body {
+  overflow-x: hidden;
+  overflow-x: clip;
+  overscroll-behavior: none;
+}
 body { margin: 0; }
 button, input, textarea { font: inherit; color: inherit; }
 button { border: 0; background: none; padding: 0; cursor: pointer; }
@@ -41,6 +46,7 @@ button:focus-visible, input:focus-visible, .day:focus-visible { outline: 2px sol
   position: relative; display: flex; flex-direction: column;
   height: 100vh; height: 100dvh; min-height: 520px;
   max-width: 1850px; margin: auto; padding: 0 clamp(14px, 3.6vw, 68px);
+  overflow-x: hidden; overflow-x: clip;
 }
 .masthead { display: flex; align-items: center; gap: clamp(20px, 2.5vw, 44px); min-height: clamp(90px, 15vh, 140px); }
 #heading { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }

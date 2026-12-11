@@ -58,7 +58,8 @@ export function stepSpring(state, target, dt, preset = PAPER_PRESETS.calendar) {
   state.p = p;
   state.v = v;
 
-  const settled = Math.abs(p - target) < 0.0015 && Math.abs(v) < 0.015;
+  const reachedTop = target >= 1 && p >= 0.992;
+  const settled = reachedTop || (Math.abs(p - target) < 0.004 && Math.abs(v) < 0.04);
   if (settled) {
     state.p = target;
     state.v = 0;

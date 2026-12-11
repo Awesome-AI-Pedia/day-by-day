@@ -15,6 +15,8 @@ const COMMIT_VELOCITY = 1.1;
 const PEEK_PROGRESS = 0.075;
 const PEEK_ZONE_PX = 54;
 const DRAG_ZONE_PX = 84;
+const ANIMATE_TIME_SCALE = 0.42;
+const PEEK_TIME_SCALE = 0.72;
 
 // ---------------------------------------------------------------------------
 // Existing Tear-Page DOM Snapshot Helpers (kept for style === 'tear')
@@ -141,6 +143,8 @@ export function createMonthTransition(sheet, days, options = {}) {
     const padY = Math.round(height * PAD_RATIO);
     const totalW = width + padX * 2;
     const totalH = height + padY * 2;
+    const pixelW = Math.max(1, Math.round(totalW * dpr));
+    const pixelH = Math.max(1, Math.round(totalH * dpr));
 
     if (!curlLayer) {
       curlLayer = document.createElement('div');
@@ -150,7 +154,6 @@ export function createMonthTransition(sheet, days, options = {}) {
       curlCanvas = document.createElement('canvas');
       curlCanvas.className = 'page-curl-canvas';
       curlLayer.append(curlCanvas);
-      curlRenderer = createPageCurlRenderer(curlCanvas);
     }
 
     curlLayer.style.left = `-${padX}px`;
@@ -158,8 +161,6 @@ export function createMonthTransition(sheet, days, options = {}) {
     curlLayer.style.width = `${totalW}px`;
     curlLayer.style.height = `${totalH}px`;
 
-    const pixelW = Math.max(1, Math.round(totalW * dpr));
-    const pixelH = Math.max(1, Math.round(totalH * dpr));
     if (curlCanvas.width !== pixelW || curlCanvas.height !== pixelH) {
       curlCanvas.width = pixelW;
       curlCanvas.height = pixelH;
@@ -167,6 +168,12 @@ export function createMonthTransition(sheet, days, options = {}) {
 
     if (!curlLayer.isConnected) {
       viewport.append(curlLayer);
+    }
+
+    if (!curlRenderer) {
+      curlRenderer = createPageCurlRenderer(curlCanvas, fresh => {
+        curlCanvas = fresh;
+      });
     }
     return { padX, padY, pixelW, pixelH };
   }
@@ -200,8 +207,19 @@ export function createMonthTransition(sheet, days, options = {}) {
     days.classList.remove('curl-hidden');
     viewport.classList.remove('is-curling');
     sheet.classList.remove('is-curling');
+    if (curlRenderer) {
+      curlRenderer.dispose();
+      curlRenderer = null;
+    }
     if (curlLayer?.isConnected) {
       curlLayer.remove();
+    }
+    curlLayer = null;
+    curlCanvas = null;
+    if (pendingInvalidation !== null) {
+      const prefix = pendingInvalidation;
+      pendingInvalidation = null;
+      textureCache.invalidate(prefix || undefined);
     }
   }
 
@@ -253,7 +271,8 @@ export function createMonthTransition(sheet, days, options = {}) {
       return;
     }
 
-    const settled = stepSpring(s.state, s.target, dt, s.preset);
+    const timeScale = s.mode === 'animate' ? ANIMATE_TIME_SCALE : PEEK_TIME_SCALE;
+    const settled = stepSpring(s.state, s.target, dt * timeScale, s.preset);
     renderCurrentFrame();
 
     if (settled) {
@@ -309,7 +328,7 @@ export function createMonthTransition(sheet, days, options = {}) {
     curlRenderer.setTextures(activeTex, underTex);
 
     const startP = typeof opts.progress === 'number' ? opts.progress : (direction > 0 ? 0 : 1);
-    const startV = typeof opts.velocity === 'number' ? opts.velocity : (direction > 0 ? 2.5 : -2.5);
+    const startV = typeof opts.velocity === 'number' ? opts.velocity * 0.65 : (direction > 0 ? 0.65 : -0.65);
     const target = direction > 0 ? 1 : 0;
     const alpha = typeof opts.alpha === 'number' ? opts.alpha : (direction > 0 ? 0.16 : -0.14);
 
@@ -367,7 +386,7 @@ export function createMonthTransition(sheet, days, options = {}) {
     layer.append(track);
     viewport.append(layer);
 
-    const timing = { duration: 350, easing: 'cubic-bezier(.36,.04,.24,1)', fill: 'both' };
+    const timing = { duration: 480, easing: 'cubic-bezier(.36,.04,.24,1)', fill: 'both' };
     const slide = track.animate([
       { transform: 'translateY(0%)' },
       { transform: 'translateY(' + (-direction * 100) + '%)' },
@@ -524,8 +543,13 @@ export function createMonthTransition(sheet, days, options = {}) {
   window.addEventListener('pointermove', event => {
     if (!pendingDrag || event.pointerId !== pendingDrag.pointerId) return;
     const dy = pendingDrag.startY - event.clientY;
+    const dx = Math.abs(event.clientX - pendingDrag.startX);
 
     if (!pendingDrag.active) {
+      if (dx > DRAG_THRESHOLD_PX && dx > dy) {
+        pendingDrag = null;
+        return;
+      }
       if (dy <= DRAG_THRESHOLD_PX) return;
       const curMonth = getMonth();
       const { width, height } = pendingDrag.rect;
@@ -604,7 +628,7 @@ export function createMonthTransition(sheet, days, options = {}) {
 
     if (shouldCommit && options.onCommitMonth) {
       const progress = curlSession.state.p;
-      const velocity = Math.max(drag.velocity, 1.8);
+      const velocity = clamp(Math.max(drag.velocity, 1.1), 1.1, 2.2);
       const alpha = curlSession.alpha;
       options.onCommitMonth(1, { progress, velocity, alpha });
     } else {
