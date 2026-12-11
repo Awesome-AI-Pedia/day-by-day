@@ -1,0 +1,93 @@
+body {
+  --landscape: url("./assets/meadow.webp");
+  isolation: isolate;
+}
+body[data-effect="meteor"] { --landscape: url("./assets/night-sky.webp"); }
+.scenery, #background-photo, #fireworks { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.scenery {
+  position: fixed; z-index: -1; overflow: hidden;
+  background: linear-gradient(150deg, #e3f0e8, #dcebd8 55%, #bcd5b9);
+}
+/* Crop the meadow into a panorama so the hill and tree sit above the writing surface. */
+.scenery::before {
+  content: ""; position: absolute; inset: 0 0 auto; height: clamp(280px, 44vh, 610px);
+  background: var(--landscape) center 46% / cover no-repeat;
+  -webkit-mask-image: linear-gradient(black 50%, transparent);
+  mask-image: linear-gradient(black 50%, transparent);
+}
+#background-photo, #background-preview { display: none; object-fit: cover; }
+.has-background .scenery::before { display: none; }
+.has-background .page { --muted: #405443; --adjacent-ink: #425544; }
+.has-background #background-photo, .has-background #background-preview { display: block; }
+/* Keep the foreground legible even on a very dark, user-selected photograph. */
+.has-background .scenery::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(to top, rgb(244 249 239 / 90%), transparent 72px),
+    radial-gradient(ellipse 470px 255px at left top, rgb(247 251 242 / 95%) 15%, rgb(247 251 242 / 80%) 52%, transparent 100%);
+}
+#fireworks { z-index: 1; overflow: hidden; }
+body[data-effect="meteor"]:not(.has-background) .scenery { background: #22314a var(--landscape) center / cover no-repeat; }
+body[data-effect="meteor"]:not(.has-background) .scenery::before { display: none; }
+body[data-effect="meteor"]:not(.has-background) .scenery::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgb(14 29 46 / 44%), transparent 50%), linear-gradient(to top, rgb(14 29 46 / 70%), transparent 68px); }
+
+/* Only the bundled night scene changes the foreground palette. */
+body[data-effect="meteor"]:not(.has-background) .page {
+  --ink: #eff3ed;
+  --muted: #c7d6d1;
+  --rule: rgb(180 206 206 / 22%);
+  --pine: #c8eaca;
+  --soft: #405869;
+  --error: #ffb997;
+  --title: #edf5ea;
+  --controls: rgb(31 55 68 / 89%);
+  --weekday: rgb(31 55 68 / 89%);
+  --cell: rgb(30 50 65 / 77%);
+  --weekend-cell: rgb(40 67 77 / 85%);
+  --adjacent-cell: rgb(31 46 61 / 87%);
+  --today-cell: rgb(53 83 75 / 90%);
+  --active-cell: rgb(44 69 77 / 96%);
+  --weekend-ink: #d1e7d6;
+  --adjacent-ink: #b3c7c3;
+  --on-pine: #19392c;
+  --ring: #9ecdad;
+  --lamp-idle: #a0b8aa;
+  --lamp-ok: #9bdfac;
+  --lamp-busy: #efc878;
+  color: var(--ink);
+}
+
+#preferences { width: min(430px, calc(100vw - 28px)); }
+.settings-panel { padding: 23px 25px 24px; }
+.settings-panel > header { margin-bottom: 18px; }
+.setting-section + .setting-section { margin-top: 20px; }
+.setting-section > h3 { margin: 0; padding-bottom: 7px; border-bottom: 1px solid var(--rule); font: 600 12px/1.5 var(--body-font); color: var(--muted); letter-spacing: .06em; }
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 0; }
+.setting-copy { min-width: 0; }
+.setting-copy strong, .settings-panel .setting-copy label, .settings-panel label.setting-copy, .settings-panel .effect-row label { margin: 0; font: 550 14px/1.5 var(--body-font); }
+.setting-copy small { display: block; margin-top: 3px; font: 400 12px/1.5 var(--body-font); color: var(--muted); overflow-wrap: anywhere; }
+.settings-panel .switch { appearance: none; position: relative; flex: none; width: 36px; height: 22px; margin: 0; border: 1px solid #8b9c8f; border-radius: 22px; background: #a8b5aa; cursor: pointer; }
+.switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: white; box-shadow: 0 1px 3px rgb(22 49 26 / 24%); }
+.settings-panel .switch:checked { border-color: var(--pine); background: var(--pine); }
+.switch:checked::before { transform: translateX(14px); }
+@media (prefers-reduced-motion: no-preference) {
+  .switch::before { transition: transform .16s ease-out; }
+}
+.effect-row { padding-top: 2px; }
+#effect-style { max-width: 55%; font: 500 12px/1.4 var(--body-font); color: var(--pine); padding: 5px 8px; border: 1px solid var(--rule); border-radius: 6px; background-color: #f4f9f0; }
+#effect-style:disabled { opacity: .6; }
+#effect-style:focus-visible { outline: 2px solid var(--pine); outline-offset: 2px; }
+.background-picker { margin-top: 9px; display: flex; align-items: center; gap: 13px; }
+.background-thumb { display: block; flex: none; width: 92px; height: 57px; overflow: hidden; border: 1px solid var(--rule); border-radius: 7px; background: #e3efde var(--landscape) center / cover no-repeat; }
+#background-preview { width: 100%; height: 100%; }
+.background-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; }
+.picture-button { padding: 5px 11px; border: 1px solid var(--rule); border-radius: 7px; background: #f1f6ee; color: var(--pine); font: 550 12px/1.5 var(--body-font); }
+.picture-button:hover { background: #e4efdf; }
+#reset-background { font-size: 12px; }
+.sync-preference .setting-row { padding-bottom: 0; }
+#manage-sync { flex-shrink: 0; }
+@media (max-height: 650px) {
+  .settings-panel { padding: 16px 20px 18px; }
+  .settings-panel > header { margin-bottom: 12px; }
+  .setting-section + .setting-section { margin-top: 12px; }
+  .setting-row { padding-block: 8px; }
+}

@@ -6,9 +6,15 @@
   <meta name="color-scheme" content="light">
   <title>月历</title>
   <link rel="stylesheet" href="./calendar.css">
+  <link rel="stylesheet" href="./appearance.css">
+  <link rel="stylesheet" href="./ambience.css">
   <script type="module" src="./app.mjs"></script>
 </head>
 <body>
+  <div class="scenery" aria-hidden="true">
+    <img id="background-photo" alt="" hidden>
+    <div id="fireworks"></div>
+  </div>
   <main class="page">
     <header class="masthead">
       <h1 id="heading"><span id="year"></span><span id="month"></span></h1>
@@ -17,7 +23,7 @@
         <button id="today">今天</button>
         <button id="next" aria-label="下个月" title="下个月"><i class="arrow"></i></button>
       </nav>
-      <button id="settings" class="settings" aria-haspopup="dialog"><span class="sliders" aria-hidden="true"><i></i><i></i></span>同步设置</button>
+      <button id="settings" class="settings" aria-haspopup="dialog"><span class="sliders" aria-hidden="true"><i></i><i></i></span>设置</button>
     </header>
     <section class="sheet" aria-labelledby="heading">
       <div class="weekdays" aria-hidden="true">
@@ -30,6 +36,40 @@
       <span id="hint">点击日期写计划</span>
     </footer>
   </main>
+
+  <dialog id="preferences" aria-labelledby="preferences-title">
+    <div class="panel settings-panel">
+      <header><h2 id="preferences-title">设置</h2><button class="dismiss" data-close aria-label="关闭设置" autofocus></button></header>
+      <section class="setting-section" aria-labelledby="appearance-title">
+        <h3 id="appearance-title">外观</h3>
+        <div class="setting-row">
+          <div class="setting-copy"><label for="fireworks-toggle">背景动画</label><small>偶尔播放，跟随系统的减少动态效果设置。</small></div>
+          <input type="checkbox" id="fireworks-toggle" class="switch" role="switch" checked>
+        </div>
+        <div class="setting-row effect-row">
+          <label for="effect-style">动画样式</label>
+          <select id="effect-style"><option value="fireworks">小烟花</option><option value="meteor">星空流星</option><option value="leaves">风中落叶</option></select>
+        </div>
+        <div class="setting-copy"><strong>背景图片</strong><small>选择这台 Mac 上的照片。</small></div>
+        <div class="background-picker">
+          <div class="background-thumb" aria-hidden="true"><img id="background-preview" alt="" hidden></div>
+          <div class="background-actions">
+            <button id="choose-background" class="picture-button">选择图片…</button>
+            <button id="reset-background" class="link" disabled>恢复默认</button>
+          </div>
+          <input id="background-image" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+        </div>
+        <p id="background-error" class="error" role="alert" hidden></p>
+      </section>
+      <section class="setting-section sync-preference" aria-labelledby="sync-title">
+        <h3 id="sync-title">同步</h3>
+        <div class="setting-row">
+          <div class="setting-copy"><strong>GitHub 私有仓库</strong><small id="sync-repository"></small></div>
+          <button id="manage-sync" class="picture-button" aria-haspopup="dialog">同步设置</button>
+        </div>
+      </section>
+    </div>
+  </dialog>
 
   <dialog id="connection" aria-labelledby="connect-title">
     <form id="connect-form" class="panel">

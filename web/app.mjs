@@ -1,7 +1,10 @@
 import {holidayFor, hasHolidayYear} from './holidays.mjs';
+import {initAppearance} from './appearance.mjs';
+import {createAmbience} from './ambience.mjs';
 import {dateKey, localDate, monthDays, stepDay, stepMonth, parseLine, toggleTask, LocalWrites} from './calendar.mjs';
 
 const $ = id => document.getElementById(id);
+const appearance = initAppearance(createAmbience($('fireworks')));
 const months = ['一月','二月','三月','四月','五月','六月','七月','八月','九月','十月','十一月','十二月'];
 const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
 let today = dateKey(new Date());
@@ -146,6 +149,8 @@ function syncAfterTyping() {
 }
 let statusAction = '';
 function updateStatus() {
+  $('manage-sync').disabled = !loaded;
+  $('sync-repository').textContent = snapshot.repo || (loaded ? '尚未连接' : '正在读取仓库');
   let label, action = '', button = '', state = 'neutral';
   if (writes.failed) {
     label = '本机保存失败'; action = 'local'; button = '重试'; state = 'error';
@@ -487,6 +492,7 @@ $('connect-form').addEventListener('submit', async event => {
     await invoke('connect_repo', {repo, token});
     $('access-token').value = '';
     $('connection').close();
+    if ($('preferences').open) $('preferences').close();
     blockedAuth = false;
     lastSyncError = '';
     retryDelay = 3000;
@@ -551,6 +557,7 @@ $('resolve').addEventListener('click', async () => {
 });
 function closeDialog(dialog) {
   if (dialog.id === 'full') afterComposition(closeFull);
+  else if (dialog.id === 'preferences') dialog.close();
   else if (dialog.id === 'connection' && !connecting) dialog.close();
   else if (dialog.id === 'conflict' && !workingOnConflict) { dialog.close(); conflictView = null; }
 }
@@ -563,7 +570,13 @@ for (const dialog of document.querySelectorAll('dialog')) {
     button.addEventListener('click', () => closeDialog(dialog));
   }
 }
-$('settings').addEventListener('click', () => afterComposition(openConnection));
+$('settings').addEventListener('click', () => afterComposition(() => {
+  finishEditor();
+  updateStatus();
+  $('preferences').showModal();
+}));
+$('manage-sync').addEventListener('click', openConnection);
+$('choose-background').addEventListener('click', () => $('background-image').click());
 $('prev').addEventListener('click', () => afterComposition(() => switchMonth(stepMonth(month, -1))));
 $('next').addEventListener('click', () => afterComposition(() => switchMonth(stepMonth(month, 1))));
 $('today').addEventListener('click', () => afterComposition(() => {
@@ -631,6 +644,7 @@ window.riliPrepareClose = async () => {
   }
   commit(editor);
   if (workingOnConflict || connecting) return false;
+  await appearance.settle();
   return writes.settle();
 };
 mountMonth();

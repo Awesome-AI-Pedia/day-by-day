@@ -1,0 +1,26 @@
+.burst, .meteor, .leaves, .spark, .leaf { position: absolute; pointer-events: none; }
+.spark {
+  width: 9px; height: 2px; border-radius: 80%;
+  background: linear-gradient(90deg, transparent, currentColor 75%, #fff3c8);
+}
+.spark::after {
+  content: ""; position: absolute; left: -4px; width: 2px; height: 2px;
+  border-radius: 50%; background: currentColor; opacity: .7;
+}
+.spark:nth-child(3n + 1) { width: 4px; }
+.meteor {
+  width: clamp(68px, 8vw, 118px); height: 2px; border-radius: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, #ffffed, #afdaef 16%, transparent);
+}
+.meteor::before {
+  content: ""; position: absolute; left: -2px; top: -1px;
+  width: 4px; height: 4px; border-radius: 50%; background: #fffcdb;
+  box-shadow: 0 0 5px 1px #e5f8ff;
+}
+.leaf {
+  width: 11px; height: 6px; border-radius: 90% 12% 85% 8%;
+  background: linear-gradient(156deg, #bdd78d 46%, #6d955f 49%, #8da95f 57%);
+}
+.leaf:nth-child(2) { width: 8px; height: 5px; filter: hue-rotate(-18deg); }
+.leaf:nth-child(3) { width: 10px; height: 5px; filter: hue-rotate(15deg); }

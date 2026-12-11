@@ -9,6 +9,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const web = fileURLToPath(new URL('../web/', import.meta.url));
+const {app: {security: {csp}}} = JSON.parse(await readFile(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
 const chrome = process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const available = await access(chrome).then(() => true, () => false);
 
@@ -17,11 +18,14 @@ async function browser(t) {
   const server = createServer(async (req, res) => {
     const name = new URL(req.url, 'http://localhost').pathname.slice(1);
     const file = name || 'index.html';
-    if (file.includes('/') || !/^[\w.-]+$/.test(file)) { res.writeHead(404).end(); return; }
+    if (!/^(?:assets\/)?[\w-][\w.-]*$/.test(file)) { res.writeHead(404).end(); return; }
     try {
       const contents = await readFile(path.join(web, file));
-      const type = file.endsWith('.html') ? 'text/html' : file.endsWith('.css') ? 'text/css' : 'application/javascript';
-      res.writeHead(200, {'Content-Type': type + '; charset=utf-8'}).end(contents);
+      const types = {'.html': 'text/html', '.css': 'text/css', '.mjs': 'application/javascript', '.webp': 'image/webp'};
+      res.writeHead(200, {
+        'Content-Type': types[path.extname(file)] || 'application/octet-stream',
+        'Content-Security-Policy': csp,
+      }).end(contents);
     } catch { res.writeHead(404).end(); }
   });
   server.listen(0, '127.0.0.1');
@@ -196,9 +200,16 @@ test('连接建议、更新凭据、认证失败、重试和离线状态', {skip
   await command('Page.navigate', {url});
   await until("window.fixture?.calls.some(c=>c.name==='snapshot') && !!document.querySelector('#settings')");
   await evaluate("document.querySelector('#settings').click()");
+  assert.ok(await evaluate("document.querySelector('#preferences').open"));
+  await evaluate("document.querySelector('#manage-sync').click()");
+  assert.ok(await evaluate("document.querySelector('#connection').open && document.activeElement.closest('dialog').id === 'connection'"));
   assert.equal(await evaluate("document.querySelector('#repository').value"), 'test/suggested');
+  await evaluate("document.querySelector('#connection [data-close]').click()");
+  assert.ok(await evaluate("document.querySelector('#preferences').open && !document.querySelector('#connection').open"));
+  await evaluate("document.querySelector('#manage-sync').click()");
   await evaluate("document.querySelector('#access-token').value='fake-test'; document.querySelector('#connect-submit').click()");
   await until("document.querySelector('#status').textContent==='已同步'");
+  assert.equal(await evaluate("document.querySelectorAll('dialog[open]').length"), 0);
   await evaluate("fixture.syncError='AUTH_REQUIRED'; window.dispatchEvent(new Event('focus'))");
   await until("document.querySelector('#retry').textContent==='重新连接 GitHub'");
   await evaluate("document.querySelector('#retry').click()");
@@ -245,4 +256,116 @@ test('只查看多行计划不会修改既有的 CRLF 正文', {skip: !available
   await until("day('2026-08-31')?.querySelectorAll('.line-text').length===2");
   await evaluate("day('2026-08-31').click(); key('Escape')");
   assert.equal(await evaluate("fixture.calls.filter(c=>c.name==='save_day').length"),0);
+});
+
+test('自定义背景图本机保存，选错文件保留原图，恢复默认后重新打开仍生效', {skip: !available, timeout: 25000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  const helpers = `; window.el = id => document.getElementById(id);
+    window.chooseFile = file => {
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      const input = el('background-image');
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', {bubbles: true}));
+    };`;
+  await command('Page.addScriptToEvaluateOnNewDocument', {source: bootstrap + helpers});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c => c.name === 'snapshot')");
+  await evaluate("el('settings').click()");
+  assert.ok(await evaluate("el('preferences').open && !document.body.classList.contains('has-background')"));
+  // Exercise the visible picker without opening a native file panel in headless Chrome.
+  await evaluate(`el('background-image').addEventListener('click', event => {
+    window.pickerOpened = true;
+    event.preventDefault();
+  }, {once: true}); el('choose-background').click()`);
+  assert.ok(await evaluate('window.pickerOpened'));
+  await evaluate(`(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 32; canvas.height = 20;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#2f705a'; context.fillRect(0, 0, 32, 20);
+    const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    chooseFile(new File([png], 'test.png', {type: 'image/png'}));
+  })()`);
+  const showingPhoto = "document.body.classList.contains('has-background') && el('background-photo').naturalWidth > 0";
+  await until(showingPhoto + " && el('background-preview').naturalWidth > 0");
+  const before = await evaluate("el('background-photo').currentSrc");
+  await evaluate("el('effect-style').value='meteor'; el('effect-style').dispatchEvent(new Event('change'))");
+  assert.ok(await evaluate(showingPhoto));
+  assert.equal(await evaluate("el('background-photo').currentSrc"), before);
+  await evaluate("chooseFile(new File(['invalid image'], 'broken.png', {type:'image/png'}))");
+  await until("el('background-error').getClientRects().length > 0 && el('background-error').textContent.trim()");
+  assert.equal(await evaluate("el('background-photo').currentSrc"), before);
+  await command('Page.navigate', {url});
+  await until("window.el && " + showingPhoto);
+  await evaluate("el('settings').click(); el('reset-background').click()");
+  await until("!document.body.classList.contains('has-background')");
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c => c.name === 'snapshot') && !el('preferences').open");
+  await evaluate("riliPrepareClose()");
+  await evaluate("el('settings').click()");
+  assert.ok(await evaluate("!document.body.classList.contains('has-background')"));
+  await evaluate("el('preferences').querySelector('[data-close]').click()");
+  assert.ok(await evaluate("!document.querySelector('dialog[open]')"));
+  await evaluate("day('2026-08-31').click(); type('新的安排')");
+  await until("fixture.rows.get('2026-08-31').body === '新的安排'");
+});
+
+test('默认烟花、切换流星和落叶、重开保留选择、减少动态时暂停', {skip: !available, timeout: 20000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  // Shorten only the ambient delay range. DOM animations and cleanup still run normally.
+  const helpers = `; window.el = id => document.getElementById(id);
+    const appTimeout = window.setTimeout;
+    window.setTimeout = (fn, ms, ...args) =>
+      appTimeout(fn, ms >= 2500 && ms <= 25000 ? 70 : ms, ...args);
+    window.observeBursts = () => new Promise(resolve => {
+      let received = false;
+      const observer = new MutationObserver(records => {
+        if (records.some(record => record.addedNodes.length)) received = true;
+      });
+      observer.observe(el('fireworks'), {childList: true});
+      appTimeout(() => { observer.disconnect(); resolve(received); }, 250);
+    });`;
+  const setMotion = value => command('Emulation.setEmulatedMedia', {
+    features: [{name: 'prefers-reduced-motion', value}],
+  });
+  await setMotion('no-preference');
+  await command('Page.addScriptToEvaluateOnNewDocument', {source: bootstrap + helpers});
+  await command('Page.navigate', {url});
+  const hasEffect = name => `!!document.querySelector('#fireworks .${name}')`;
+  const selectEffect = name => evaluate(`el('effect-style').value=${JSON.stringify(name)};
+    el('effect-style').dispatchEvent(new Event('change', {bubbles: true}))`);
+  await until(hasEffect('burst'));
+  assert.ok(await evaluate("el('fireworks-toggle').checked && getComputedStyle(el('fireworks')).pointerEvents === 'none'"));
+  await evaluate("el('settings').click()");
+  assert.equal(await evaluate("el('effect-style').value"), 'fireworks');
+  const landscape = "getComputedStyle(document.querySelector('.background-thumb')).backgroundImage";
+  const meadow = await evaluate(landscape);
+  assert.notEqual(meadow, 'none');
+  await selectEffect('meteor');
+  await until(hasEffect('meteor'));
+  const sky = await evaluate(landscape);
+  assert.notEqual(sky, 'none');
+  assert.notEqual(sky, meadow);
+  assert.equal(await evaluate(hasEffect('burst')), false);
+  await evaluate("el('fireworks-toggle').click()");
+  assert.ok(await evaluate("el('fireworks').childElementCount === 0 && el('effect-style').disabled"));
+  assert.equal(await evaluate('observeBursts()'), false);
+
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c => c.name === 'snapshot') && !el('preferences').open");
+  assert.equal(await evaluate("el('fireworks-toggle').checked"), false);
+  assert.equal(await evaluate("el('effect-style').value"), 'meteor');
+  assert.equal(await evaluate('observeBursts()'), false);
+  await evaluate("el('settings').click(); el('fireworks-toggle').click()");
+  await until(hasEffect('meteor'));
+  await setMotion('reduce');
+  await until("matchMedia('(prefers-reduced-motion: reduce)').matches && el('fireworks').childElementCount === 0");
+  assert.ok(await evaluate("el('fireworks-toggle').checked"));
+  assert.equal(await evaluate('observeBursts()'), false);
+  await setMotion('no-preference');
+  await until(hasEffect('meteor'));
+  await selectEffect('leaves');
+  await until(hasEffect('leaves'));
+  assert.equal(await evaluate(hasEffect('meteor')), false);
 });
