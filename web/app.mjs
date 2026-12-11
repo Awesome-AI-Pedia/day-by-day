@@ -437,6 +437,7 @@ function showYear(year) {
 }
 function switchMonth(next, turnDirection = 0, turnOpts = {}) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(next) || next.startsWith('0000')) return;
+  const previousMonth = month;
   const changedMonth = next !== month;
   if (!turnDirection) pageTurn.cancel();
   if (!changedMonth && view === 'month') return;
@@ -447,7 +448,7 @@ function switchMonth(next, turnDirection = 0, turnOpts = {}) {
   updateViewControls();
   if (turnDirection && wasMonthView) {
     const style = $('turn-style').value;
-    pageTurn.run(turnDirection, mountMonth, style, turnOpts);
+    pageTurn.run(turnDirection, mountMonth, style, { ...turnOpts, fromMonth: previousMonth, toMonth: next });
     if (turnOpts.playSound !== false && !document.hidden && $('turn-sound').checked) {
       // A muted or unavailable audio output must never interrupt calendar navigation.
       invoke('play_paper_sound', {style}).catch(() => {

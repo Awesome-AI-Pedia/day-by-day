@@ -131,32 +131,17 @@ export function createTextureCache(maxEntries = 12) {
       map.set(key, value);
       while (map.size > maxEntries) {
         const oldest = map.keys().next().value;
-        const evicted = map.get(oldest);
         map.delete(oldest);
-        if (evicted && typeof evicted.width === 'number') {
-          evicted.width = 0;
-          evicted.height = 0;
-        }
       }
     },
     invalidate(prefix) {
       if (!prefix) {
-        for (const item of map.values()) {
-          if (item && typeof item.width === 'number') {
-            item.width = 0;
-            item.height = 0;
-          }
-        }
         map.clear();
         return;
       }
-      for (const [key, item] of map.entries()) {
+      for (const key of map.keys()) {
         if (key.startsWith(prefix)) {
           map.delete(key);
-          if (item && typeof item.width === 'number') {
-            item.width = 0;
-            item.height = 0;
-          }
         }
       }
     },

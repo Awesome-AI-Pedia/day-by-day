@@ -90,11 +90,11 @@ test('纹理 LRU 缓存最多保留 12 个月并支持按月前缀失效', () =>
     cache.set(`2026-${String(i).padStart(2, '0')}|v1`, mock);
   }
   assert.equal(cache.size, 12);
-  // Oldest 2 entries were evicted and released
+  // Oldest 2 entries were evicted from cache without mutating in-flight canvases
   assert.equal(cache.get('2026-01|v1'), undefined);
   assert.equal(cache.get('2026-02|v1'), undefined);
-  assert.equal(canvases[0].width, 0);
-  assert.equal(canvases[1].width, 0);
+  assert.equal(canvases[0].width, 100);
+  assert.equal(canvases[1].width, 100);
 
   // Accessing 2026-03 promotes it so 2026-04 gets evicted next
   assert.ok(cache.get('2026-03|v1'));
@@ -109,4 +109,5 @@ test('纹理 LRU 缓存最多保留 12 个月并支持按月前缀失效', () =>
 
   cache.invalidate();
   assert.equal(cache.size, 0);
+  assert.equal(canvases[4].width, 100);
 });

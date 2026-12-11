@@ -125,8 +125,14 @@ export function createMonthTransition(sheet, days, options = {}) {
   const getPaperId = () => options.getPaperPreset?.() || document.getElementById('turn-paper')?.value || 'calendar';
   const canInteract = () => (options.canDrag ? options.canDrag() : !sheet.hidden && !document.querySelector('dialog[open]'));
 
+  let pendingInvalidation = null;
+
   function invalidateCache(monthPrefix) {
     dataVersion++;
+    if (curlSession) {
+      pendingInvalidation = pendingInvalidation === '' || !monthPrefix ? '' : monthPrefix;
+      return;
+    }
     textureCache.invalidate(monthPrefix);
   }
 
@@ -271,7 +277,7 @@ export function createMonthTransition(sheet, days, options = {}) {
 
   function runCurl(direction, change, opts = {}) {
     stopTear();
-    const fromMonth = getMonth();
+    const fromMonth = opts.fromMonth || inferMonthFromDom(days) || getMonth();
     const rect = days.getBoundingClientRect();
     const width = Math.round(rect.width);
     const height = Math.round(rect.height);
@@ -286,7 +292,7 @@ export function createMonthTransition(sheet, days, options = {}) {
 
     // Mount target month into DOM immediately (hidden behind WebGL overlay during curl)
     change();
-    const toMonth = getMonth();
+    const toMonth = opts.toMonth || inferMonthFromDom(days) || getMonth();
     if (!toMonth || toMonth === fromMonth || sheet.hidden) {
       stopCurl();
       return;
