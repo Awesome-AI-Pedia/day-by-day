@@ -369,3 +369,235 @@ test('默认烟花、切换流星和落叶、重开保留选择、减少动态�
   await until(hasEffect('leaves'));
   assert.equal(await evaluate(hasEffect('meteor')), false);
 });
+
+const navigationFixture = `; window.el = id => document.getElementById(id);
+  window.yearDay = date => document.querySelector('[data-year-date="' + date + '"]');
+  window.shortcut = key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+    key, code: {'1':'Digit1', '2':'Digit2', '[':'BracketLeft', ']':'BracketRight'}[key],
+    metaKey:true, bubbles:true, cancelable:true
+  }));
+  window.wheel = (target, deltaY) => target.dispatchEvent(new WheelEvent('wheel', {deltaY, bubbles:true, cancelable:true}));`;
+
+test('月年视图切换、全年日期与键盘翻年、点击闰日写计划', {skip: !available, timeout: 20000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  const resize = (width, height) => command('Emulation.setDeviceMetricsOverride', {width,height,deviceScaleFactor:1,mobile:false});
+  await resize(1180, 780);
+  await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + navigationFixture});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  assert.equal(await evaluate("el('view-month').getAttribute('aria-pressed')"), 'true');
+  await evaluate("day('2026-08-16').click(); type('八月安排'); el('view-year').click()");
+  await until("el('view-year').getAttribute('aria-pressed')==='true' && fixture.rows.get('2026-08-16')?.body==='八月安排'");
+  assert.ok(await evaluate("!el('year-sheet').hidden && el('month-sheet').hidden"));
+  assert.equal(await evaluate("document.querySelectorAll('#year-sheet [data-year-month]').length"),12);
+  const dayCount = "new Set(Array.from(document.querySelectorAll('#year-sheet [data-year-date]'), b=>b.dataset.yearDate)).size";
+  assert.equal(await evaluate(dayCount),365);
+  assert.equal(await evaluate("yearDay('2026-08-16').getAttribute('aria-current')"),'date');
+  assert.ok(await evaluate("/国庆/.test(yearDay('2026-10-01').getAttribute('aria-label') + yearDay('2026-10-01').title)"));
+  assert.equal(await evaluate("yearDay('2026-10-01').dataset.kind"),'holiday');
+  assert.equal(await evaluate("yearDay('2026-10-04').dataset.kind"),'rest');
+  assert.ok(await evaluate("el('year-sheet').querySelector('[data-year-date][data-kind=work]') !== null"));
+  assert.ok(await evaluate("yearDay('2026-03-01').getBoundingClientRect().left > yearDay('2026-03-02').getBoundingClientRect().right"));
+  await evaluate("yearDay('2026-08-31').focus(); key('ArrowRight')");
+  assert.equal(await evaluate("document.activeElement.dataset.yearDate"),'2026-09-01');
+  assert.equal(await evaluate("el('year-sheet').querySelectorAll('[data-year-date][tabindex=\"0\"]').length"),1);
+  assert.ok(await evaluate("el('year-sheet').scrollHeight <= el('year-sheet').clientHeight + 1"));
+  await resize(700, 540);
+  assert.ok(await evaluate("document.documentElement.scrollWidth <= innerWidth"));
+  await evaluate("yearDay('2026-12-31').scrollIntoView({block:'nearest'})");
+  assert.ok(await evaluate("yearDay('2026-12-31').getBoundingClientRect().bottom <= innerHeight"));
+  await resize(1180, 780);
+
+  await evaluate("el('prev').click()");
+  await until("!!yearDay('2025-12-31')");
+  await evaluate("el('today').click(); shortcut(']'); el('next').click()");
+  await until("!!yearDay('2028-02-29')");
+  assert.equal(await evaluate(dayCount),366);
+  await evaluate("shortcut('1')");
+  assert.ok(await evaluate("!el('month-sheet').hidden && !!day('2028-08-16')"));
+  await evaluate("shortcut('2'); yearDay('2028-02-29').click()");
+  await until("document.activeElement.closest('[data-date]')?.dataset.date==='2028-02-29' && document.activeElement.tagName==='TEXTAREA'");
+  await evaluate("type('闰日计划')");
+  await until("fixture.rows.get('2028-02-29')?.body==='闰日计划'");
+});
+
+test('月历滚动跨年，同一手势只翻一页，输入框和弹窗保持当前月份', {skip: !available, timeout: 20000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + navigationFixture + '; clockDate=[2026,11,11,12]'});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  await evaluate("day('2026-12-11').click(); wheel(document.activeElement,180)");
+  assert.ok(await evaluate("!!day('2026-12-11') && document.activeElement.tagName==='TEXTAREA'"));
+  await evaluate("key('Escape'); el('settings').click(); wheel(el('month-sheet'),180); shortcut('2'); shortcut(']')");
+  assert.ok(await evaluate("el('preferences').open && el('year-sheet').hidden && !!day('2026-12-11')"));
+  await evaluate("el('preferences').querySelector('[data-close]').click()");
+  // The next gesture starts after the previous editor/dialog scroll and its momentum.
+  await new Promise(resolve => setTimeout(resolve, 350));
+  await evaluate("for (const dy of [110,90,60,30,15,4]) wheel(el('month-sheet'),dy)");
+  await until("!!day('2027-01-15')");
+  await evaluate("shortcut('[')");
+  await until("!!day('2026-12-15')");
+  await evaluate("el('today').click(); shortcut(']')");
+  await until("!!day('2027-01-15')");
+  // Let the previous trackpad gesture end before swiping back across New Year's Day.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  await evaluate("wheel(el('month-sheet'),-140)");
+  await until("!!day('2026-12-15')");
+});
+
+test('桌面显示菜单只翻一次，中文输入法组词时保留原日期', {skip: !available, timeout: 20000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  const nativeMenu = `; window.__TAURI_INTERNALS__={};
+    const listen=__TAURI__.event.listen;
+    __TAURI__.event.listen=async(name,callback)=>{
+      if (name==='calendar-navigate') fixture.menu=payload=>callback({payload});
+      else return listen(name,callback);
+    };`;
+  await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + navigationFixture + nativeMenu});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  await evaluate("shortcut(']'); fixture.menu('next')");
+  assert.ok(await evaluate("!!day('2026-09-15')"));
+  await evaluate("day('2026-09-15').click()");
+  await until("document.activeElement.tagName==='TEXTAREA'");
+  await evaluate("const composing=document.activeElement; composing.dispatchEvent(new CompositionEvent('compositionstart')); type('九'); fixture.menu('view-year')");
+  assert.ok(await evaluate("el('year-sheet').hidden && document.activeElement===composing"));
+  await evaluate("type('九月计划'); composing.dispatchEvent(new CompositionEvent('compositionend')); fixture.menu('view-year')");
+  await until("!el('year-sheet').hidden && fixture.rows.get('2026-09-15')?.body==='九月计划'");
+});
+
+test('月历向滚动方向平移，反向及中断不遗留画面，减少动态时直接翻月', {skip: !available, timeout: 20000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  const setMotion = value => command('Emulation.setEmulatedMedia', {
+    features: [{name:'prefers-reduced-motion', value}]
+  });
+  await setMotion('no-preference');
+  await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + navigationFixture});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+
+  // Seek the real compositor animation to its midpoint so direction is independent of machine speed.
+  async function checkSlide(delta) {
+    const slide = await evaluate(`(async () => {
+      wheel(el('month-sheet'), ${delta});
+      const layer = document.querySelector('.month-motion');
+      const track = layer.querySelector('.month-track');
+      const animation = track.getAnimations()[0];
+      const liveCell = el('days').firstElementChild;
+      const effects = el('month-sheet').getAnimations({subtree:true});
+      for (const effect of effects) effect.pause();
+      await Promise.all(effects.map(effect => effect.ready));
+      const duration = animation.effect.getComputedTiming().duration;
+      for (const effect of effects) effect.currentTime = 0;
+      const start = track.getBoundingClientRect().top;
+      const liveStart = liveCell.getBoundingClientRect().top;
+      for (const effect of effects) effect.currentTime = duration / 2;
+      const tilt = layer.querySelector('.month-frame.outgoing').getAnimations().some(fold =>
+        fold.effect.getKeyframes().some(frame => Math.abs(parseFloat(frame.transform?.split('rotateX(')[1])) > 0));
+      return {duration, travel:track.getBoundingClientRect().top-start,
+        liveTravel:liveCell.getBoundingClientRect().top-liveStart, height:layer.clientHeight, tilt,
+        hidden:layer.getAttribute('aria-hidden'), pointer:getComputedStyle(layer).pointerEvents,
+        layers:document.querySelectorAll('.month-motion').length};
+    })()`);
+    assert.ok(slide.duration >= 180 && slide.duration <= 450);
+    assert.ok(-Math.sign(delta) * slide.travel > slide.height * .15);
+    assert.ok(-Math.sign(delta) * slide.liveTravel > slide.height * .15);
+    assert.equal(slide.layers,1);
+    assert.ok(slide.tilt);
+    assert.equal(slide.hidden,'true');
+    assert.equal(slide.pointer,'none');
+  }
+  await checkSlide(100);
+  assert.ok(await evaluate("!!day('2026-09-15')"));
+  await evaluate("window.oldSlide=document.querySelector('.month-motion')");
+  await checkSlide(-100);
+  assert.ok(await evaluate("!oldSlide.isConnected && !!day('2026-08-15')"));
+  await evaluate("el('next').click()");
+  assert.ok(await evaluate("!document.querySelector('.month-motion') && !!day('2026-09-15')"));
+
+  await checkSlide(100);
+  await setMotion('reduce');
+  await until("!document.querySelector('.month-motion')");
+  await evaluate("wheel(el('month-sheet'),-100)");
+  assert.ok(await evaluate("!!day('2026-09-15') && !document.querySelector('.month-motion')"));
+  await setMotion('no-preference');
+  await checkSlide(100);
+  assert.ok(await evaluate(`(() => {
+    const clip = document.querySelector('.month-motion').getBoundingClientRect();
+    const firstIncoming = el('days').firstElementChild.getBoundingClientRect().top;
+    const target = document.elementFromPoint(clip.left + clip.width/2, (clip.top + firstIncoming)/2);
+    return target && !target.closest('[data-date]');
+  })()`), '正在离开的纸页不应点中后面的日期');
+  const point = await evaluate(`(() => {
+    const clip = document.querySelector('.month-motion').getBoundingClientRect();
+    for (const cell of el('days').querySelectorAll('[data-date^="2026-10"]')) {
+      const box = cell.getBoundingClientRect();
+      const x=box.x + box.width/2, y=box.y + box.height/2;
+      if (box.top <= clip.top || box.bottom >= clip.bottom) continue;
+      const underPointer = document.elementFromPoint(x,y)?.closest('[data-date]');
+      if (underPointer===cell) return {x,y,date:cell.dataset.date};
+    }
+  })()`);
+  assert.ok(point, '进入画面的日期格可以直接点击');
+  const {date, ...mouse} = point;
+  await command('Input.dispatchMouseEvent', {type:'mousePressed',...mouse,button:'left',clickCount:1});
+  await command('Input.dispatchMouseEvent', {type:'mouseReleased',...mouse,button:'left',clickCount:1});
+  await until("!document.querySelector('.month-motion') && document.activeElement.tagName==='TEXTAREA'");
+  assert.equal(await evaluate("document.activeElement.closest('[data-date]').dataset.date"), date);
+  await evaluate("type('翻页后写计划'); key('Escape')");
+  await until(`fixture.rows.get('${date}')?.body==='翻页后写计划'`);
+  await checkSlide(-100);
+  await evaluate("for (const effect of el('month-sheet').getAnimations({subtree:true})) effect.play()");
+  await until("!document.querySelector('.month-motion')");
+});
+
+test('卷页和撕页有不同纸面效果，每次滚动只播放一次对应声音，静音和样式会记住', {skip: !available, timeout: 20000}, async t => {
+  const {command, evaluate, until, url} = await browser(t);
+  const media = value => command('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value}]});
+  const helpers = `; window.sounds=()=>fixture.calls.filter(c=>c.name==='play_paper_sound').map(c=>c.data.style);
+    window.closeSettings=()=>el('preferences').querySelector('[data-close]').click();
+    window.paperTurn=delta=>{
+      for (const dy of [100,72,36,14,3]) wheel(el('month-sheet'), delta * dy);
+      const layer=document.querySelector('.month-motion');
+      const frame=layer.querySelector('.month-frame.outgoing');
+      const transforms=frame.getAnimations().flatMap(a=>a.effect.getKeyframes().map(f=>f.transform||''));
+      return {style:layer.dataset.style, transforms:transforms.join(' '),
+        hasBack:!!layer.querySelector('.curl-back'), hasTear:!!layer.querySelector('.tear-edge'),
+        clip:getComputedStyle(frame).clipPath};
+    };`;
+  await media('no-preference');
+  await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + navigationFixture + helpers});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  await evaluate("el('settings').click()");
+  assert.equal(await evaluate("el('turn-style').value"),'curl');
+  assert.equal(await evaluate("el('turn-sound').checked"),true);
+  await evaluate("closeSettings()");
+  const curl=await evaluate("paperTurn(1)");
+  assert.equal(curl.style,'curl');
+  assert.ok(curl.hasBack && !curl.hasTear && curl.transforms.includes('rotateX'));
+  assert.deepEqual(await evaluate("sounds()"),['curl']);
+
+  await evaluate("el('settings').click(); el('turn-style').value='tear'; el('turn-style').dispatchEvent(new Event('change',{bubbles:true})); closeSettings()");
+  const tear=await evaluate("paperTurn(-1)");
+  assert.equal(tear.style,'tear');
+  assert.ok(tear.hasTear && !tear.hasBack && tear.transforms.includes('rotateZ'));
+  assert.match(tear.clip,/polygon/);
+  assert.deepEqual(await evaluate("sounds()"),['curl','tear']);
+  await evaluate("el('next').click(); shortcut('['); el('settings').click(); el('turn-sound').click(); closeSettings()");
+  assert.deepEqual(await evaluate("sounds()"),['curl','tear']);
+
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  await evaluate("el('settings').click()");
+  assert.equal(await evaluate("el('turn-style').value"),'tear');
+  assert.equal(await evaluate("el('turn-sound').checked"),false);
+  await evaluate("closeSettings(); paperTurn(1)");
+  assert.ok(await evaluate("!!day('2026-09-15')"));
+  assert.deepEqual(await evaluate("sounds()"),[]);
+  await media('reduce');
+  await until("!document.querySelector('.month-motion')");
+  await evaluate("wheel(el('month-sheet'),-120)");
+  assert.ok(await evaluate("!!day('2026-08-15') && !document.querySelector('.month-motion')"));
+  assert.deepEqual(await evaluate("sounds()"),[]);
+});

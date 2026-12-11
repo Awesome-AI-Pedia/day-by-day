@@ -2697,12 +2697,15 @@ dependencies = [
 
 [[package]]
 name = "rili"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
  "diffy",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "reqwest 0.12.28",
  "rusqlite",
  "security-framework",

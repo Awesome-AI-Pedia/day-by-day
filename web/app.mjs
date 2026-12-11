@@ -1,14 +1,20 @@
 import {holidayFor, hasHolidayYear} from './holidays.mjs';
 import {initAppearance} from './appearance.mjs';
 import {createAmbience} from './ambience.mjs';
+import {mountYear} from './year.mjs';
+import {bindMonthWheel} from './month-wheel.mjs';
+import {createMonthTransition} from './month-transition.mjs';
 import {dateKey, localDate, monthDays, stepDay, stepMonth, parseLine, toggleTask, LocalWrites} from './calendar.mjs';
 
 const $ = id => document.getElementById(id);
 const appearance = initAppearance(createAmbience($('fireworks')));
+const pageTurn = createMonthTransition($('month-sheet'), $('days'));
 const months = ['一月','二月','三月','四月','五月','六月','七月','八月','九月','十月','十一月','十二月'];
 const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
 let today = dateKey(new Date());
 let month = today.slice(0, 7);
+let view = 'month';
+let overviewMonth = month;
 let snapshot = {days: [], repo: null, pending: 0, conflicts: 0};
 const records = new Map();
 const knownDates = new Set();
@@ -58,7 +64,7 @@ async function refresh() {
   const watermark = acknowledgement;
   try {
     const scope = month;
-    const dates = monthDays(scope);
+    const dates = monthDays(scope).filter(Boolean);
     const data = await invoke('snapshot', {start: dates[0], end: dates[dates.length - 1]});
     if (scope !== month || ticket < applied) return true;
     applied = ticket;
@@ -183,9 +189,11 @@ function updateStatus() {
   $('retry').hidden = !action;
   $('retry').textContent = button;
   $('full-status').textContent = label;
-  const covered = hasHolidayYear(month.slice(0, 4));
+  const covered = hasHolidayYear((view === 'year' ? overviewMonth : month).slice(0, 4));
   $('hint').classList.toggle('coverage-note', !covered);
-  $('hint').textContent = covered ? (editor ? 'Tab 后一天 · Shift + Tab 前一天' : '点击日期写计划') : '该年份仅标周末';
+  let hint = view === 'year' ? '点击日期写计划' : '上下滚动翻月 · 点击日期写计划';
+  if (editor) hint = 'Tab 后一天 · Shift + Tab 前一天';
+  $('hint').textContent = covered ? hint : '该年份仅标周末';
 }
 
 function mountMonth() {
@@ -198,6 +206,11 @@ function mountMonth() {
   for (const date of dates) {
     const el = document.createElement('div');
     el.className = 'day' + (date.slice(0, 7) !== month ? ' adjacent' : '');
+    if (!date) {
+      el.setAttribute('aria-hidden', 'true');
+      fragment.append(el);
+      continue;
+    }
     el.dataset.date = date;
     const holiday = holidayFor(date);
     if (holiday) el.dataset.kind = holiday.kind;
@@ -223,7 +236,7 @@ function mountMonth() {
     cells.set(date, cell);
     el.addEventListener('click', event => onCellClick(cell, event));
     el.addEventListener('keydown', event => {
-      if (event.target !== el || event.isComposing) return;
+      if (event.target !== el || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activateDay(date); }
       else if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) {
         event.preventDefault();
@@ -274,9 +287,10 @@ function updateCell(cell) {
   cell.flag.hidden = !records.get(cell.date)?.conflict;
 }
 function scheduleMeasure() {
-  if (measureFrame) return;
+  if (measureFrame || view === 'year') return;
   measureFrame = requestAnimationFrame(() => {
     measureFrame = 0;
+    if (view === 'year') return;
     for (const cell of cells.values()) {
       const fullHeight = cell.area.clientHeight;
       const inline = editor?.date === cell.date && editor.kind === 'inline' ? editor.field : null;
@@ -307,6 +321,7 @@ function onCellClick(cell, event) {
   if (event.target.closest('.expand')) { afterComposition(() => openFull(cell.date)); return; }
   const check = event.target.closest('.check');
   if (check) {
+    pageTurn.cancel();
     afterComposition(() => {
       finishEditor();
       const before = cell.body;
@@ -318,14 +333,54 @@ function onCellClick(cell, event) {
   const offset = knownDates.has(cell.date) ? clickOffset(cell, event) : undefined;
   afterComposition(() => activateDay(cell.date, offset));
 }
-function switchMonth(next) {
-  if (next === month) return;
+function updateViewControls() {
+  const annual = view === 'year';
+  document.querySelector('main').dataset.view = view;
+  $('month-sheet').hidden = annual;
+  $('year-sheet').hidden = !annual;
+  $('view-month').setAttribute('aria-pressed', String(!annual));
+  $('view-year').setAttribute('aria-pressed', String(annual));
+  const previous = annual ? '上一年' : '上个月';
+  const next = annual ? '下一年' : '下个月';
+  $('prev').setAttribute('aria-label', previous);
+  $('next').setAttribute('aria-label', next);
+  $('prev').title = previous + '（⌘[）';
+  $('next').title = next + '（⌘]）';
+}
+function showYear(year) {
+  if (!/^\d{4}$/.test(year) || year === '0000') return;
+  pageTurn.cancel();
   finishEditor();
-  requestedEdit = null;
+  view = 'year';
+  overviewMonth = year + overviewMonth.slice(4);
+  updateViewControls();
+  $('year').textContent = '年历';
+  $('month').textContent = year + ' 年';
+  mountYear($('year-sheet'), year, today, date => activateDay(date));
+  updateStatus();
+}
+function switchMonth(next, turnDirection = 0) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(next) || next.startsWith('0000')) return;
+  const changedMonth = next !== month;
+  if (!turnDirection) pageTurn.cancel();
+  if (!changedMonth && view === 'month') return;
+  finishEditor();
   month = next;
-  mountMonth();
-  void refresh();
-  enqueueSync(month);
+  view = 'month';
+  updateViewControls();
+  if (turnDirection) {
+    const style = $('turn-style').value;
+    pageTurn.run(turnDirection, mountMonth, style);
+    if (!document.hidden && $('turn-sound').checked) {
+      // A muted or unavailable audio output must never interrupt calendar navigation.
+      invoke('play_paper_sound', {style}).catch(() => {});
+    }
+  } else mountMonth();
+  updateStatus();
+  if (changedMonth || !loaded) {
+    void refresh();
+    enqueueSync(month);
+  }
 }
 function editorBody(state) {
   const value = state.field.value;
@@ -416,7 +471,7 @@ function editField(date, kind, field, source, selection) {
   updateStatus();
 }
 function activateDay(date, offset, seed) {
-  if (!loaded) return;
+  pageTurn.cancel();
   if (editor?.kind === 'inline' && editor.date === date) {
     editor.field.focus({preventScroll:true});
     return;
@@ -445,6 +500,7 @@ function activateDay(date, offset, seed) {
   scheduleMeasure();
 }
 function openFull(date) {
+  pageTurn.cancel();
   const active = editor?.date === date ? editor : null;
   const body = active ? editorBody(active) : bodyFor(date);
   const selection = active ? [active.field.selectionStart, active.field.selectionEnd] : [body.length, body.length];
@@ -571,17 +627,59 @@ for (const dialog of document.querySelectorAll('dialog')) {
   }
 }
 $('settings').addEventListener('click', () => afterComposition(() => {
+  pageTurn.cancel();
   finishEditor();
   updateStatus();
   $('preferences').showModal();
 }));
 $('manage-sync').addEventListener('click', openConnection);
 $('choose-background').addEventListener('click', () => $('background-image').click());
-$('prev').addEventListener('click', () => afterComposition(() => switchMonth(stepMonth(month, -1))));
-$('next').addEventListener('click', () => afterComposition(() => switchMonth(stepMonth(month, 1))));
+function movePeriod(direction) {
+  if (view === 'year') showYear(String(Number(overviewMonth.slice(0, 4)) + direction).padStart(4, '0'));
+  else switchMonth(stepMonth(month, direction));
+}
+function navigate(command) {
+  if (document.querySelector('dialog[open]') || editor?.composing) return;
+  pageTurn.cancel();
+  if (command === 'view-year' && view !== 'year') {
+    overviewMonth = month;
+    showYear(month.slice(0, 4));
+    $('view-year').focus({preventScroll: true});
+  } else if (command === 'view-month' && view !== 'month') {
+    switchMonth(overviewMonth);
+    $('view-month').focus({preventScroll: true});
+  } else if (command === 'prev' || command === 'next') {
+    movePeriod(command === 'prev' ? -1 : 1);
+  }
+}
+for (const id of ['prev', 'next', 'view-month', 'view-year']) {
+  $(id).addEventListener('click', () => afterComposition(() => navigate(id)));
+}
+// AppKit owns key equivalents in the desktop app, including when a text field has focus.
+if (!window.__TAURI_INTERNALS__) {
+  window.addEventListener('keydown', event => {
+    if (!event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.defaultPrevented || event.isComposing) return;
+    const command = {Digit1: 'view-month', Digit2: 'view-year', BracketLeft: 'prev', BracketRight: 'next'}[event.code]
+      || {'1': 'view-month', '2': 'view-year', '[': 'prev', ']': 'next'}[event.key];
+    if (!command) return;
+    event.preventDefault();
+    if (!event.repeat) navigate(command);
+  });
+}
+bindMonthWheel($('month-sheet'), {
+  canNavigate: () => view === 'month' && !editor?.composing && !document.querySelector('dialog[open]'),
+  onStep: direction => switchMonth(stepMonth(month, direction), direction),
+});
 $('today').addEventListener('click', () => afterComposition(() => {
   const now = dateKey(new Date());
   finishEditor();
+  if (view === 'year') {
+    today = now;
+    overviewMonth = now.slice(0, 7);
+    showYear(now.slice(0, 4));
+    $('year-sheet').querySelector('[aria-current="date"]')?.focus();
+    return;
+  }
   if (today !== now) { today = now; mountMonth(); }
   switchMonth(today.slice(0, 7));
   cells.get(today)?.el.focus({preventScroll: true});
@@ -603,7 +701,10 @@ function updateToday() {
   if (today !== now) {
     const oldMonth = today.slice(0, 7);
     today = now;
-    if (month === oldMonth && now.slice(0, 7) !== month && !editor && !document.querySelector('dialog[open]')) {
+    if (view === 'year') {
+      if (overviewMonth === oldMonth) overviewMonth = now.slice(0, 7);
+      showYear(overviewMonth.slice(0, 4));
+    } else if (month === oldMonth && now.slice(0, 7) !== month && !editor && !document.querySelector('dialog[open]')) {
       switchMonth(now.slice(0, 7));
     }
     for (const cell of cells.values()) {
@@ -650,7 +751,10 @@ window.riliPrepareClose = async () => {
 mountMonth();
 updateToday();
 async function initialize() {
-  try { await window.__TAURI__.event.listen('calendar-changed', scheduleRead); }
+  try {
+    await window.__TAURI__.event.listen('calendar-navigate', event => navigate(event.payload));
+    await window.__TAURI__.event.listen('calendar-changed', scheduleRead);
+  }
   catch { /* The initial read also reports a missing desktop connection. */ }
   if (await refresh()) enqueueSync();
 }

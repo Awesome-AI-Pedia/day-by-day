@@ -1,0 +1,59 @@
+.month-viewport { position: relative; flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.month-motion {
+  --edge-shadow: rgb(30 58 43 / 28%);
+  --paper-dark: #93a99a;
+  --paper-mid: #c8d6c8;
+  --paper-light: #fbfced;
+  --reverse-ink: #496955;
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none; user-select: none;
+}
+body[data-effect="meteor"]:not(.has-background) .month-motion {
+  --edge-shadow: rgb(0 10 17 / 56%);
+  --paper-dark: #243b48;
+  --paper-mid: #506974;
+  --paper-light: #829ba2;
+  --reverse-ink: #c2d5d7;
+}
+.month-track, .month-frame { position: absolute; inset: 0; }
+.month-frame {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: repeat(var(--weeks), minmax(0, 1fr));
+}
+.month-frame .painted-today { background-color: var(--today-cell); }
+.month-frame.outgoing { transform-origin: center bottom; }
+.month-motion[data-direction="previous"] .outgoing { transform-origin: center top; }
+.paper-edge {
+  --gradient-angle: to bottom;
+  position: absolute; inset: auto 0 0; transform-origin: center bottom;
+}
+.month-motion[data-direction="previous"] .paper-edge {
+  --gradient-angle: to top; top: 0; bottom: auto; transform-origin: center top;
+}
+.curl-back {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+  height: clamp(28px, 10%, 70px); overflow: hidden;
+  border-radius: 60% 33% 0 0 / 32% 11% 0 0;
+  background: linear-gradient(var(--gradient-angle), var(--paper-dark), var(--paper-mid) 9%,
+    var(--paper-light) 31%, var(--paper-light) 40%, var(--paper-mid) 78%, var(--paper-dark) 97%, var(--paper-light));
+  box-shadow: 0 -3px 8px -4px var(--edge-shadow), 0 6px 8px -2px var(--edge-shadow);
+}
+.curl-back span {
+  align-self: center; padding-inline: clamp(7px, 1vw, 16px);
+  font: italic 17px/1 Georgia, serif; color: var(--reverse-ink); opacity: .22;
+  transform: scaleY(-.68);
+}
+.month-motion[data-direction="previous"] .curl-back {
+  border-radius: 0 0 60% 33% / 0 0 32% 11%;
+  box-shadow: 0 3px 8px -4px var(--edge-shadow), 0 -6px 8px -2px var(--edge-shadow);
+}
+.month-motion[data-style="tear"] .month-track { overflow: hidden; }
+.month-motion[data-style="tear"] .outgoing { transform-origin: 2% bottom; }
+.month-motion[data-style="tear"][data-direction="previous"] .outgoing { transform-origin: 2% top; }
+.tear-edge {
+  height: 17px;
+  background: linear-gradient(var(--gradient-angle), transparent, var(--paper-mid) 44%, var(--paper-light) 75%);
+}
+.tear-edge::before {
+  content: ''; position: absolute; inset: 22% 0; opacity: .46;
+  background: repeating-linear-gradient(68deg, transparent 0 4px, var(--paper-dark) 4px 4.6px, transparent 4.6px 9px);
+}

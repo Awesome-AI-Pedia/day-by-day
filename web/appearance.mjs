@@ -51,6 +51,8 @@ async function prepareImage(file) {
 export function initAppearance({setEnabled, setEffectStyle}) {
   const toggle = document.getElementById('fireworks-toggle');
   const style = document.getElementById('effect-style');
+  const turnStyle = document.getElementById('turn-style');
+  const turnSound = document.getElementById('turn-sound');
   const picker = document.getElementById('background-image');
   const reset = document.getElementById('reset-background');
   const error = document.getElementById('background-error');
@@ -66,6 +68,8 @@ export function initAppearance({setEnabled, setEffectStyle}) {
     enabled = localStorage.getItem(animationKey) !== 'off';
     const saved = localStorage.getItem(effectStyleKey);
     if ([...style.options].some(option => option.value === saved)) selected = saved;
+    turnStyle.value = localStorage.getItem('rili.turn.style') === 'tear' ? 'tear' : 'curl';
+    turnSound.checked = localStorage.getItem('rili.turn.sound') !== 'off';
   } catch { /* Use the defaults. */ }
   function applyStyle(value) {
     style.value = value;
@@ -76,10 +80,12 @@ export function initAppearance({setEnabled, setEffectStyle}) {
     try {
       localStorage.setItem(key, value);
     } catch {
-      showError('本次动画设置已生效，但未能保存到这台 Mac。');
+      showError('本次设置已生效，但未能保存到这台 Mac。');
     }
   }
   applyStyle(selected);
+  turnStyle.addEventListener('change', () => savePreference('rili.turn.style', turnStyle.value));
+  turnSound.addEventListener('change', () => savePreference('rili.turn.sound', turnSound.checked ? 'on' : 'off'));
   toggle.checked = enabled;
   style.disabled = !enabled;
   setEnabled(enabled);

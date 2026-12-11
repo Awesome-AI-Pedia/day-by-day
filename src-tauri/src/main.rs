@@ -1,4 +1,5 @@
 mod github;
+mod paper_sound;
 mod store;
 mod sync;
 
@@ -198,18 +199,34 @@ fn main() {
                 .paste_with_text("粘贴")
                 .select_all_with_text("全选")
                 .build()?;
+            let navigation_item = |id, label, accelerator| {
+                MenuItemBuilder::with_id(id, label)
+                    .accelerator(accelerator)
+                    .build(app)
+            };
+            let month = navigation_item("view-month", "月视图", "CmdOrCtrl+1")?;
+            let year = navigation_item("view-year", "年视图", "CmdOrCtrl+2")?;
+            let previous = navigation_item("prev", "向前翻页", "CmdOrCtrl+BracketLeft")?;
+            let next = navigation_item("next", "向后翻页", "CmdOrCtrl+BracketRight")?;
+            let view = SubmenuBuilder::new(app, "显示")
+                .items(&[&month, &year])
+                .separator()
+                .items(&[&previous, &next])
+                .build()?;
             let window = SubmenuBuilder::new(app, "窗口")
                 .minimize_with_text("最小化")
                 .close_window_with_text("关闭窗口")
                 .build()?;
             MenuBuilder::new(app)
-                .items(&[&application, &edit, &window])
+                .items(&[&application, &edit, &view, &window])
                 .build()
         })
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == "quit-calendar" {
-                flush_before_close(app);
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "quit-calendar" => flush_before_close(app),
+            command @ ("view-month" | "view-year" | "prev" | "next") => {
+                let _ = app.emit_to("main", "calendar-navigate", command);
             }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
@@ -217,6 +234,7 @@ fn main() {
             resolve_day,
             connect_repo,
             sync_month,
+            paper_sound::play_paper_sound,
             finish_close
         ])
         .build(tauri::generate_context!())

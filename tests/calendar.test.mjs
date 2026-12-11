@@ -10,6 +10,8 @@ test('六周月历从周一开始，闰日和年界按本机日期计算', () =>
   assert.equal(stepDay('2024-02-28', 1), '2024-02-29');
   assert.equal(stepDay('2026-01-01', -1), '2025-12-31');
   assert.equal(stepMonth('2026-12', 1), '2027-01');
+  assert.equal(monthDays('0001-01')[0], '0001-01-01');
+  assert.deepEqual(monthDays('9999-12').slice(-3), ['9999-12-31', '', '']);
 });
 test('勾选保留原文的空白、换行和其他待办', () => {
   const body = '- [ ]  开会\n普通文本 [ ]\n- [x]收尾\n';

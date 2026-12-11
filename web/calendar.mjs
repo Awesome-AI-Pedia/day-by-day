@@ -16,15 +16,18 @@ export function stepDay(key, step) {
 export function stepMonth(key, step) {
   const date = localDate(key.slice(0, 7));
   date.setMonth(date.getMonth() + step);
-  return dateKey(date).slice(0, 7);
+  return dateKey(date).slice(0, -3);
 }
 export function monthDays(month) {
   const first = localDate(month);
   const offset = (first.getDay() + 6) % 7;
-  const next = localDate(stepMonth(month, 1));
-  next.setDate(0);
-  const length = Math.ceil((offset + next.getDate()) / 7) * 7;
-  return Array.from({length}, (_, index) => stepDay(dateKey(first), index - offset));
+  const last = new Date(first);
+  last.setMonth(first.getMonth() + 1, 0);
+  const length = Math.ceil((offset + last.getDate()) / 7) * 7;
+  return Array.from({length}, (_, index) => {
+    const date = stepDay(dateKey(first), index - offset);
+    return date.length === 10 && !date.startsWith('0000') ? date : '';
+  });
 }
 export function parseLine(line) {
   const match = /^- \[([ xX])\] ?/.exec(line);
