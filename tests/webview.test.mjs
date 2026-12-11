@@ -421,7 +421,7 @@ test('月年视图切换、全年日期与键盘翻年、点击闰日写计划',
   await until("fixture.rows.get('2028-02-29')?.body==='闰日计划'");
 });
 
-test('月历滚动跨年，同一手势只翻一页，输入框和弹窗保持当前月份', {skip: !available, timeout: 20000}, async t => {
+test('月历短滑跨年，惯性不多翻，输入框和弹窗保持当前月份', {skip: !available, timeout: 20000}, async t => {
   const {evaluate, command, until, url} = await browser(t);
   await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + navigationFixture + '; clockDate=[2026,11,11,12]'});
   await command('Page.navigate', {url});
@@ -551,7 +551,7 @@ test('月历向滚动方向平移，反向及中断不遗留画面，减少动�
   await until("!document.querySelector('.month-motion')");
 });
 
-test('卷页和撕页有不同纸面效果，每次滚动只播放一次对应声音，静音和样式会记住', {skip: !available, timeout: 20000}, async t => {
+test('卷页和撕页有不同纸面效果，每次翻月只播放一次对应声音，静音和样式会记住', {skip: !available, timeout: 20000}, async t => {
   const {command, evaluate, until, url} = await browser(t);
   const media = value => command('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value}]});
   const helpers = `; window.sounds=()=>fixture.calls.filter(c=>c.name==='play_paper_sound').map(c=>c.data.style);
@@ -600,4 +600,114 @@ test('卷页和撕页有不同纸面效果，每次滚动只播放一次对应�
   await evaluate("wheel(el('month-sheet'),-120)");
   assert.ok(await evaluate("!!day('2026-08-15') && !document.querySelector('.month-motion')"));
   assert.deepEqual(await evaluate("sounds()"),[]);
+});
+
+const seasonalFixture = navigationFixture + `; window.visibleMonth = () =>
+    el('days').querySelector('.day:not(.adjacent)').dataset.date.slice(0,7);
+  window.sceneURL = () => getComputedStyle(document.querySelector('.background-thumb')).backgroundImage;
+  window.showsScene = month => document.body.dataset.sceneMonth === month && sceneURL().includes('month-' + month + '.webp');`;
+
+test('持续上下滚动跨过多个自然月，衰减尾段停在最后一页并展示对应背景', {skip: !available, timeout: 20000}, async t => {
+  const {command, evaluate, until, url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + seasonalFixture + '; clockDate=[2026,9,15,12]'});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  // Real wheel events pass through the same month view, compositor and IPC as normal navigation.
+  const gesture = sign => evaluate(`(async () => {
+    const target = el('month-sheet');
+    const start = visibleMonth(), visited = [];
+    const sounds = () => fixture.calls.filter(c=>c.name==='play_paper_sound').length;
+    const initialSounds = sounds();
+    const until = performance.now() + 1120;
+    const wait = () => new Promise(resolve=>setTimeout(resolve,16));
+    do {
+      wheel(target, ${sign} * 12);
+      const now = visibleMonth();
+      if (now !== start && visited.at(-1) !== now) visited.push(now);
+      await wait();
+    } while (performance.now() < until);
+    const stopped = visibleMonth();
+    for (let i=0; i<27; i++) {
+      wheel(target, ${sign} * Math.max(.5, 9 * .84 ** i));
+      await wait();
+    }
+    return {visited, stopped, final:visibleMonth(), sounds:sounds()-initialSounds};
+  })()`);
+  for (const sign of [1,-1]) {
+    const first = await evaluate('visibleMonth()');
+    const {visited, stopped, final, sounds} = await gesture(sign);
+    assert.equal(sounds, visited.length);
+    assert.ok(visited.length >= 3, '一个不中断的手势应跨过至少三个月');
+    let previous = first;
+    for (const current of visited) {
+      const [year, month] = previous.split('-').map(Number);
+      const next = new Date(Date.UTC(year, month - 1 + sign, 15)).toISOString().slice(0,7);
+      assert.equal(current, next);
+      previous = current;
+    }
+    assert.equal(final, stopped);
+    assert.equal(final, visited.at(-1));
+    await until("showsScene('" + final.slice(-2) + "') && !document.querySelector('.month-motion')");
+  }
+});
+
+test('12个月按四季展示不同背景，年视图、快速翻月、星空和自选照片维持正确风景', {skip: !available, timeout: 30000}, async t => {
+  const {command, evaluate, until, url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + seasonalFixture + '; clockDate=[2026,0,15,12]'});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  const thumbnails = new Set();
+  const seasons = ['winter','winter','spring','spring','spring','summer','summer','summer','autumn','autumn','autumn','winter'];
+  for (let i=0; i<12; i++) {
+    const month = String(i+1).padStart(2,'0');
+    if (i) await evaluate("el('next').click()");
+    await until("showsScene('" + month + "')");
+    assert.equal(await evaluate('document.body.dataset.season'), seasons[i]);
+    const thumbnail = await evaluate(`(async () => {
+      const image = new Image();
+      image.src=sceneURL().match(/url[(]"([^"]+)"[)]/)[1];
+      await image.decode();
+      const sample = document.createElement('canvas');
+      sample.width=16; sample.height=10;
+      sample.getContext('2d').drawImage(image,0,0,16,10);
+      return sample.toDataURL();
+    })()`);
+    thumbnails.add(thumbnail);
+  }
+  assert.equal(thumbnails.size,12);
+
+  await evaluate("for(let i=0; i<4; i++) el('next').click(); el('prev').click()");
+  await until("visibleMonth()==='2027-03' && showsScene('03')");
+  await evaluate("el('view-year').click(); el('prev').click()");
+  await until("!!yearDay('2026-12-31') && showsScene('03')");
+  await evaluate("yearDay('2026-07-15').click(); key('Escape')");
+  await until("visibleMonth()==='2026-07' && showsScene('07')");
+  await evaluate("el('settings').click(); el('effect-style').value='meteor'; el('effect-style').dispatchEvent(new Event('change')); el('preferences').querySelector('[data-close]').click()");
+  await until("sceneURL().includes('night-summer.webp')");
+  const skyTone = "getComputedStyle(document.querySelector('.scenery'),'::after').backgroundImage";
+  const summerSky = await evaluate(skyTone);
+  await evaluate("el('next').click()");
+  await until("document.body.dataset.sceneMonth==='08' && sceneURL().includes('night-summer.webp')");
+  assert.notEqual(await evaluate(skyTone), summerSky);
+  await evaluate("el('next').click()");
+  await until("sceneURL().includes('night-autumn.webp')");
+  await evaluate(`(async () => {
+    el('settings').click();
+    const canvas=document.createElement('canvas');
+    canvas.width=16; canvas.height=12;
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+    const files=new DataTransfer();
+    files.items.add(new File([blob],'custom.png',{type:'image/png'}));
+    el('background-image').files=files.files;
+    el('background-image').dispatchEvent(new Event('change',{bubbles:true}));
+  })()`);
+  await until("document.body.classList.contains('has-background') && el('background-photo').naturalWidth>0");
+  const photo=await evaluate("el('background-photo').currentSrc");
+  await evaluate("el('preferences').querySelector('[data-close]').click(); el('next').click(); el('next').click(); el('next').click(); el('view-year').click(); el('view-month').click()");
+  assert.ok(await evaluate("visibleMonth()==='2026-12' && !el('background-photo').hidden"));
+  assert.equal(await evaluate("el('background-photo').currentSrc"),photo);
+  await evaluate("el('settings').click(); el('reset-background').click()");
+  await until("!document.body.classList.contains('has-background') && sceneURL().includes('night-winter.webp')");
+  await evaluate("el('effect-style').value='leaves'; el('effect-style').dispatchEvent(new Event('change'))");
+  await until("showsScene('12')");
 });

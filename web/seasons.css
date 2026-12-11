@@ -1,0 +1,43 @@
+/* Keep the last decoded picture in each mode while the next one is loading. */
+body { --landscape: var(--season-day, url("./assets/meadow.webp")); }
+body[data-effect="meteor"] { --landscape: var(--season-night, url("./assets/night-sky.webp")); }
+.has-background .background-thumb { background-image: none; }
+
+body[data-season="spring"] { --horizon: #e7f1e7; --ground: #ccdfc7; }
+body[data-season="summer"] { --horizon: #e4f3ef; --ground: #c5ddd7; }
+body[data-season="autumn"] { --horizon: #f5ecd7; --ground: #e5d6bb; }
+body[data-season="winter"] { --horizon: #e6edf0; --ground: #d0dcdf; }
+body[data-season]:not(.has-background):not([data-effect="meteor"]) .scenery {
+  background: linear-gradient(150deg, var(--horizon), var(--ground));
+}
+body[data-season]:not(.has-background):not([data-effect="meteor"]) .scenery::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 410px 205px at left top, rgb(250 250 239 / 88%), transparent);
+}
+
+/* The three months of each night sky shift from cool to warm, or vice versa. */
+body[data-scene-month="01"] { --night-wash: rgb(60 139 190 / 28%); --sky-position: 38% 53%; }
+body[data-scene-month="02"] { --night-wash: rgb(164 109 171 / 26%); --sky-position: 58% 48%; }
+body[data-scene-month="03"] { --night-wash: rgb(131 121 187 / 25%); --sky-position: 44% 49%; }
+body[data-scene-month="04"] { --night-wash: rgb(183 114 133 / 25%); --sky-position: 57% 53%; }
+body[data-scene-month="05"] { --night-wash: rgb(74 149 132 / 26%); --sky-position: 36% 45%; }
+body[data-scene-month="06"] { --night-wash: rgb(64 159 171 / 27%); --sky-position: 40% 53%; }
+body[data-scene-month="07"] { --night-wash: rgb(73 101 188 / 28%); --sky-position: 64% 47%; }
+body[data-scene-month="08"] { --night-wash: rgb(186 151 96 / 25%); --sky-position: 48% 56%; }
+body[data-scene-month="09"] { --night-wash: rgb(184 134 84 / 28%); --sky-position: 41% 54%; }
+body[data-scene-month="10"] { --night-wash: rgb(165 99 120 / 27%); --sky-position: 62% 49%; }
+body[data-scene-month="11"] { --night-wash: rgb(95 119 166 / 27%); --sky-position: 47% 45%; }
+body[data-scene-month="12"] { --night-wash: rgb(70 87 150 / 28%); --sky-position: 51% 46%; }
+body[data-effect="meteor"]:not(.has-background) .scenery { background-position: var(--sky-position, center); }
+body[data-effect="meteor"]:not(.has-background) .scenery::after {
+  background:
+    linear-gradient(90deg, rgb(14 29 46 / 44%), transparent 50%),
+    linear-gradient(to top, rgb(14 29 46 / 70%), transparent 68px),
+    linear-gradient(145deg, transparent 16%, var(--night-wash, transparent));
+}
+body[data-effect="meteor"]:not(.has-background) .background-thumb {
+  background-image: linear-gradient(145deg, transparent 16%, var(--night-wash, transparent)), var(--landscape);
+  background-position: var(--sky-position, center);
+}

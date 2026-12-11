@@ -1,4 +1,5 @@
 import {holidayFor, hasHolidayYear} from './holidays.mjs';
+import {setCalendarSeason} from './seasons.mjs';
 import {initAppearance} from './appearance.mjs';
 import {createAmbience} from './ambience.mjs';
 import {mountYear} from './year.mjs';
@@ -197,6 +198,7 @@ function updateStatus() {
 }
 
 function mountMonth() {
+  setCalendarSeason(month);
   const dates = monthDays(month);
   $('year').textContent = month.slice(0, 4) + ' 年';
   $('month').textContent = months[Number(month.slice(5)) - 1];
@@ -353,6 +355,7 @@ function showYear(year) {
   finishEditor();
   view = 'year';
   overviewMonth = year + overviewMonth.slice(4);
+  setCalendarSeason(overviewMonth);
   updateViewControls();
   $('year').textContent = '年历';
   $('month').textContent = year + ' 年';

@@ -69,3 +69,28 @@ test('在输入框内、横向滑动、组合键缩放或暂停导航时保留�
   wheel(2600, 100);
   assert.deepEqual(steps, [1]);
 });
+
+test('同向持续的触控板和鼠标滚轮无需停顿即可按节奏连翻月份', () => {
+  for (const [delta, interval, deltaMode] of [[10, 16, 0], [5, 12, 0], [1, 75, 1], [100, 75, 0]]) {
+    const {steps, wheel} = calendarWheel();
+    const times = [];
+    for (let ms = 0; ms < 1450; ms += interval) {
+      const before = steps.length;
+      wheel(ms, delta, {deltaMode});
+      if (steps.length > before) times.push(ms);
+    }
+    assert.ok(times.length >= 4 && times.length <= 5, JSON.stringify(times));
+    for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i-1] >= 300);
+    assert.ok(steps.every(step => step === 1));
+    wheel(1460, -80);
+    assert.equal(steps.at(-1), -1);
+  }
+});
+
+test('长惯性尾巴持续减速时不会重复翻月，恢复施力即可继续滚动', () => {
+  const {steps, wheel} = calendarWheel();
+  for (let i = 0; i <= 60; i++) wheel(i * 16, Math.max(1, Math.round(90 * .94 ** i)));
+  assert.deepEqual(steps, [1]);
+  for (let i = 61; i < 84; i++) wheel(i * 16, 15);
+  assert.equal(steps[1], 1);
+});

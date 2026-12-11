@@ -1,15 +1,21 @@
 const gestureGap = 180;
 const turnDistance = 40;
+const repeatDistance = 112;
+const repeatInterval = 350;
 
 export function bindMonthWheel(element, {canNavigate, onStep}) {
   let lastEvent = -Infinity;
   let distance = 0;
   let lastStep = 0;
+  let lastTurnAt = -Infinity;
+  let inputDirection = 0;
+  let strength = 0;
   let ignored = false;
   element.addEventListener('wheel', event => {
     if (event.timeStamp - lastEvent > gestureGap) {
       distance = 0;
       lastStep = 0;
+      inputDirection = 0;
       ignored = false;
     }
     lastEvent = event.timeStamp;
@@ -30,13 +36,25 @@ export function bindMonthWheel(element, {canNavigate, onStep}) {
     }
     event.preventDefault();
     const direction = Math.sign(deltaY);
-    if (direction !== Math.sign(distance)) distance = 0;
-    if (direction === lastStep) return;
-    distance += deltaY * unit;
-    if (Math.abs(distance) >= turnDistance) {
-      lastStep = direction;
+    const magnitude = Math.abs(deltaY) * unit;
+    if (direction !== inputDirection) {
+      inputDirection = direction;
       distance = 0;
-      onStep(direction);
+      strength = magnitude;
     }
+    const repeating = direction === lastStep;
+    // Wheel events carry no portable momentum phase. Compare the current pixel
+    // impulse with recent ones so a decaying tail cannot trigger another page.
+    const fading = deltaMode === 0 && (magnitude < 2 || magnitude < strength * .90);
+    strength += (magnitude - strength) * .16;
+    if (repeating && fading) return;
+
+    distance += magnitude;
+    if (distance < (repeating ? repeatDistance : turnDistance)) return;
+    if (repeating && event.timeStamp - lastTurnAt < repeatInterval) return;
+    lastStep = direction;
+    lastTurnAt = event.timeStamp;
+    distance = 0;
+    onStep(direction);
   }, {passive: false});
 }
