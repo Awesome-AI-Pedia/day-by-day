@@ -81,10 +81,10 @@ body[data-effect="meteor"]:not(.has-background) .page {
 #background-preview { width: 100%; height: 100%; }
 .background-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; }
 .picture-button { padding: 5px 11px; border: 1px solid var(--rule); border-radius: 7px; background: #f1f6ee; color: var(--pine); font: 550 12px/1.5 var(--body-font); }
-.picture-button:hover { background: #e4efdf; }
+.picture-button:hover:not(:disabled) { background: #e4efdf; }
 #reset-background { font-size: 12px; }
-.sync-preference .setting-row { padding-bottom: 0; }
-#manage-sync { flex-shrink: 0; }
+.sync-preference .setting-row:last-of-type { padding-bottom: 0; }
+#manage-sync, #manual-sync { flex-shrink: 0; }
 @media (max-height: 650px) {
   .settings-panel { padding: 16px 20px 18px; }
   .settings-panel > header { margin-bottom: 12px; }

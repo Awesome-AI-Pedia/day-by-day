@@ -1,7 +1,8 @@
 const gestureGap = 180;
 const turnDistance = 40;
-const repeatDistance = 112;
+const repeatDistance = 80;
 const repeatInterval = 350;
+const postTurnRefractory = 160;
 
 export function bindMonthWheel(element, {canNavigate, onStep}) {
   let lastEvent = -Infinity;
@@ -9,13 +10,21 @@ export function bindMonthWheel(element, {canNavigate, onStep}) {
   let lastStep = 0;
   let lastTurnAt = -Infinity;
   let inputDirection = 0;
-  let strength = 0;
+  let peak = 0;
+  let lastMag = 0;
+  let trough = Infinity;
+  let coasting = false;
   let ignored = false;
+
   element.addEventListener('wheel', event => {
     if (event.timeStamp - lastEvent > gestureGap) {
       distance = 0;
       lastStep = 0;
       inputDirection = 0;
+      peak = 0;
+      lastMag = 0;
+      trough = Infinity;
+      coasting = false;
       ignored = false;
     }
     lastEvent = event.timeStamp;
@@ -40,18 +49,51 @@ export function bindMonthWheel(element, {canNavigate, onStep}) {
     if (direction !== inputDirection) {
       inputDirection = direction;
       distance = 0;
-      strength = magnitude;
+      peak = magnitude;
+      lastMag = magnitude;
+      trough = magnitude;
+      coasting = false;
     }
+
     const repeating = direction === lastStep;
-    // Wheel events carry no portable momentum phase. Compare the current pixel
-    // impulse with recent ones so a decaying tail cannot trigger another page.
-    const fading = deltaMode === 0 && (magnitude < 2 || magnitude < strength * .90);
-    strength += (magnitude - strength) * .16;
-    if (repeating && fading) return;
+    const sinceTurn = event.timeStamp - lastTurnAt;
+
+    if (deltaMode === 0) {
+      if (coasting) {
+        trough = Math.min(trough, magnitude);
+        // Exit momentum coasting only when the user clearly re-applies force.
+        const reaccelerated = magnitude >= 6 && magnitude > lastMag + 2 && magnitude >= trough * 1.5;
+        if (reaccelerated) {
+          coasting = false;
+          peak = magnitude;
+          trough = magnitude;
+          distance = 0;
+        } else {
+          lastMag = magnitude;
+          return;
+        }
+      } else {
+        if (magnitude > peak) peak = magnitude;
+        // Once a turn has fired, a drop below the gesture's peak marks macOS momentum decay.
+        if (repeating && (magnitude < 2 || (peak >= 8 && magnitude < peak * 0.85))) {
+          coasting = true;
+          trough = magnitude;
+          distance = 0;
+          lastMag = magnitude;
+          return;
+        }
+      }
+    }
+    lastMag = magnitude;
+
+    // Ignore residual impulse immediately after a page turn so a single flick's peak
+    // cannot pre-charge a second page flip.
+    if (repeating && sinceTurn < postTurnRefractory) return;
 
     distance += magnitude;
     if (distance < (repeating ? repeatDistance : turnDistance)) return;
-    if (repeating && event.timeStamp - lastTurnAt < repeatInterval) return;
+    if (repeating && sinceTurn < repeatInterval) return;
+
     lastStep = direction;
     lastTurnAt = event.timeStamp;
     distance = 0;

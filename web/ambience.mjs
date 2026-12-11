@@ -84,3 +84,40 @@ export function createAmbience(layer) {
     setEffectStyle(value) { style = value; restart(); }
   };
 }
+
+let chimeContext;
+function playCompletionChime() {
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!Context) return;
+  chimeContext ||= new Context();
+  const context = chimeContext;
+  context.resume().then(() => {
+    const start = context.currentTime;
+    for (const [index, frequency] of [659.25, 830.61, 1046.5].entries()) {
+      const tone = context.createOscillator(), gain = context.createGain();
+      const at = start + index * .075;
+      tone.frequency.value = frequency;
+      gain.gain.setValueAtTime(.0001, at);
+      gain.gain.exponentialRampToValueAtTime(.085, at + .012);
+      gain.gain.exponentialRampToValueAtTime(.0001, at + .30);
+      tone.connect(gain).connect(context.destination);
+      tone.onended = () => { tone.disconnect(); gain.disconnect(); };
+      tone.start(at); tone.stop(at + .31);
+    }
+  }).catch(() => {});
+}
+
+export function celebrateCompletion(button) {
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const rect = button.getBoundingClientRect();
+    const burst = document.createElement('div');
+    burst.className = 'completion-burst';
+    burst.setAttribute('aria-hidden', 'true');
+    burst.style.left = rect.left + rect.width / 2 + 'px';
+    burst.style.top = rect.top + rect.height / 2 + 'px';
+    (button.closest('dialog') || document.body).append(burst);
+    sparks(burst);
+    setTimeout(() => burst.remove(), 1460);
+  }
+  playCompletionChime();
+}

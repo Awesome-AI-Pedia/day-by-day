@@ -52,6 +52,7 @@ export function initAppearance({setEnabled, setEffectStyle}) {
   const toggle = document.getElementById('fireworks-toggle');
   const style = document.getElementById('effect-style');
   const turnStyle = document.getElementById('turn-style');
+  const turnPaper = document.getElementById('turn-paper');
   const turnSound = document.getElementById('turn-sound');
   const picker = document.getElementById('background-image');
   const reset = document.getElementById('reset-background');
@@ -69,6 +70,10 @@ export function initAppearance({setEnabled, setEffectStyle}) {
     const saved = localStorage.getItem(effectStyleKey);
     if ([...style.options].some(option => option.value === saved)) selected = saved;
     turnStyle.value = localStorage.getItem('rili.turn.style') === 'tear' ? 'tear' : 'curl';
+    const savedPaper = localStorage.getItem('rili.turn.paper');
+    if (turnPaper && [...turnPaper.options].some(option => option.value === savedPaper)) {
+      turnPaper.value = savedPaper;
+    }
     turnSound.checked = localStorage.getItem('rili.turn.sound') !== 'off';
   } catch { /* Use the defaults. */ }
   function applyStyle(value) {
@@ -83,8 +88,16 @@ export function initAppearance({setEnabled, setEffectStyle}) {
       showError('本次设置已生效，但未能保存到这台 Mac。');
     }
   }
+  function syncTurnPaperControl() {
+    if (turnPaper) turnPaper.disabled = turnStyle.value !== 'curl';
+  }
   applyStyle(selected);
-  turnStyle.addEventListener('change', () => savePreference('rili.turn.style', turnStyle.value));
+  syncTurnPaperControl();
+  turnStyle.addEventListener('change', () => {
+    syncTurnPaperControl();
+    savePreference('rili.turn.style', turnStyle.value);
+  });
+  turnPaper?.addEventListener('change', () => savePreference('rili.turn.paper', turnPaper.value));
   turnSound.addEventListener('change', () => savePreference('rili.turn.sound', turnSound.checked ? 'on' : 'off'));
   toggle.checked = enabled;
   style.disabled = !enabled;

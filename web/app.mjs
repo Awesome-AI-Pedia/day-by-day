@@ -1,15 +1,26 @@
 import {holidayFor, hasHolidayYear} from './holidays.mjs';
 import {setCalendarSeason} from './seasons.mjs';
 import {initAppearance} from './appearance.mjs';
-import {createAmbience} from './ambience.mjs';
+import {createAmbience, celebrateCompletion} from './ambience.mjs';
 import {mountYear} from './year.mjs';
 import {bindMonthWheel} from './month-wheel.mjs';
 import {createMonthTransition} from './month-transition.mjs';
-import {dateKey, localDate, monthDays, stepDay, stepMonth, parseLine, toggleTask, LocalWrites} from './calendar.mjs';
+import {noteLine, previewText, toggleNoteTask} from './note-format.mjs';
+import {mountNoteEditor} from './note-editor.mjs';
+import {dateKey, localDate, monthDays, stepDay, stepMonth, LocalWrites} from './calendar.mjs';
 
 const $ = id => document.getElementById(id);
 const appearance = initAppearance(createAmbience($('fireworks')));
-const pageTurn = createMonthTransition($('month-sheet'), $('days'));
+const pageTurn = createMonthTransition($('month-sheet'), $('days'), {
+  getMonth: () => month,
+  getToday: () => today,
+  getBody: date => bodyFor(date),
+  hasConflict: date => Boolean(records.get(date)?.conflict),
+  getStyle: () => $('turn-style').value,
+  getPaperPreset: () => $('turn-paper')?.value || 'calendar',
+  canDrag: () => view === 'month' && !editor && !document.querySelector('dialog[open]'),
+  onCommitMonth: (direction, opts) => switchMonth(stepMonth(month, direction), direction, { ...opts, playSound: true }),
+});
 const months = ['一月','二月','三月','四月','五月','六月','七月','八月','九月','十月','十一月','十二月'];
 const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
 let today = dateKey(new Date());
@@ -89,6 +100,7 @@ async function refresh() {
     loaded = true;
     readError = false;
     for (const cell of cells.values()) updateCell(cell);
+    pageTurn.invalidateCache();
     if (requestedEdit && knownDates.has(requestedEdit.date)) {
       const {date, offset, seed} = requestedEdit;
       requestedEdit = null;
@@ -102,19 +114,51 @@ async function refresh() {
   }
 }
 
+const AUTO_SYNC_INTERVAL_MS = 12 * 60 * 60 * 1000;
+const AUTO_SYNC_CHECK_MS = 15 * 60 * 1000;
+const LAST_SYNC_AT_KEY = 'rili.sync.lastAt';
 let syncing = false;
 let lastSyncError = '';
 let confirmedRepo = '';
 let blockedAuth = false;
-let retryDelay = 3000;
-let retryTimer;
-let idleTimer;
+let lastSyncAt = loadLastSyncAt();
 const requestedMonths = new Set();
+function nowMs() {
+  return new Date().getTime();
+}
+function loadLastSyncAt() {
+  try {
+    const raw = Number(localStorage.getItem(LAST_SYNC_AT_KEY));
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
+function saveLastSyncAt(timestamp) {
+  lastSyncAt = timestamp;
+  try {
+    localStorage.setItem(LAST_SYNC_AT_KEY, String(timestamp));
+  } catch { /* Keep the timestamp in memory for this session. */ }
+}
+function formatSyncTime(timestamp) {
+  const date = new Date(timestamp);
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  if (dateKey(date) === today) return `今天 ${hh}:${mm}`;
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${hh}:${mm}`;
+}
+function isAutoSyncDue() {
+  if (!snapshot.repo || syncing || blockedAuth || !navigator.onLine) return false;
+  const now = nowMs();
+  return !lastSyncAt || now < lastSyncAt || now - lastSyncAt >= AUTO_SYNC_INTERVAL_MS;
+}
+function maybeAutoSync(key = month) {
+  if (isAutoSyncDue()) enqueueSync(key);
+}
 function enqueueSync(key = month) {
   if (!snapshot.repo) return;
   requestedMonths.add(key);
   if (!syncing && !blockedAuth && navigator.onLine) {
-    clearTimeout(retryTimer);
     void runSync();
   }
   updateStatus();
@@ -132,16 +176,11 @@ async function runSync() {
         await invoke('sync_month', {month: key});
         confirmedRepo = snapshot.repo;
         lastSyncError = '';
-        retryDelay = 3000;
+        saveLastSyncAt(nowMs());
         await refresh();
       } catch (error) {
         lastSyncError = String(error);
         blockedAuth = /AUTH_REQUIRED|\b401\b|令牌失效/i.test(lastSyncError);
-        requestedMonths.add(key);
-        if (!blockedAuth && navigator.onLine) {
-          retryTimer = setTimeout(() => enqueueSync(), retryDelay);
-          retryDelay = Math.min(retryDelay * 2, 60000);
-        }
         break;
       }
     }
@@ -150,14 +189,22 @@ async function runSync() {
     updateStatus();
   }
 }
-function syncAfterTyping() {
-  clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => enqueueSync(), 2000);
-}
 let statusAction = '';
 function updateStatus() {
   $('manage-sync').disabled = !loaded;
   $('sync-repository').textContent = snapshot.repo || (loaded ? '尚未连接' : '正在读取仓库');
+  const manualSync = $('manual-sync');
+  manualSync.disabled = !loaded || !snapshot.repo || syncing || !navigator.onLine;
+  manualSync.textContent = syncing ? '正在同步…' : '手动更新';
+  let scheduleText;
+  if (!loaded) scheduleText = '正在读取同步状态';
+  else if (!snapshot.repo) scheduleText = '连接仓库后，每 12 小时自动同步一次';
+  else if (syncing) scheduleText = '正在与 GitHub 同步…';
+  else if (!navigator.onLine) scheduleText = '当前离线，联网后可手动更新';
+  else if (lastSyncAt) scheduleText = `每 12 小时自动同步 · 上次更新 ${formatSyncTime(lastSyncAt)}`;
+  else scheduleText = '每 12 小时自动同步一次，可随时手动更新';
+  $('sync-schedule').textContent = scheduleText;
+  showError($('sync-error'), lastSyncError && !syncing ? lastSyncError.replace(/^AUTH_REQUIRED[:：]?\s*/, '') : '');
   let label, action = '', button = '', state = 'neutral';
   if (writes.failed) {
     label = '本机保存失败'; action = 'local'; button = '重试'; state = 'error';
@@ -256,36 +303,42 @@ function renderPreview(cell, body) {
   cell.body = body;
   cell.preview.replaceChildren();
   if (!body) return;
-  let offset = 0;
+  let offset = 0, ordinal = 0;
   const fragment = document.createDocumentFragment();
   for (const [index, raw] of body.replace(/\r\n?/g, '\n').split('\n').entries()) {
     const line = document.createElement('div');
-    const info = parseLine(raw);
+    const {runs, list, task} = noteLine(raw);
+    const plain = runs.map(run => run.insert).join('');
+    ordinal = list === 'ordered' ? ordinal + 1 : 0;
+    if (list) {
+      line.dataset.list = list;
+      line.dataset.marker = ordinal ? ordinal + '.' : '•';
+    }
     line.className = 'preview-line';
     line.dataset.start = offset;
-    if (info.checked !== null) {
+    if (task || plain.trim()) {
       line.classList.add('task');
       const check = document.createElement('button');
       check.className = 'check';
       check.dataset.line = index;
       check.setAttribute('role', 'checkbox');
-      check.setAttribute('aria-checked', String(info.checked));
-      check.setAttribute('aria-label', info.text || '待办事项');
+      check.setAttribute('aria-checked', String(!!task && task[3] !== ' '));
+      check.setAttribute('aria-label', (task && task[3] !== ' ' ? '标为未完成' : '标为完成') + ' · ' + (plain || '待办事项'));
       line.append(check);
     }
     const text = document.createElement('span');
     text.className = 'line-text';
-    text.dataset.start = offset + info.start;
-    text.textContent = info.text;
+    text.dataset.start = offset;
+    previewText(text, runs);
     line.append(text);
     fragment.append(line);
-    offset += raw.length + 1;
+    offset += plain.length + 1;
   }
   cell.preview.append(fragment);
 }
 function updateCell(cell) {
   const current = editor?.date === cell.date ? editorBody(editor) : bodyFor(cell.date);
-  if (cell.body !== current) { renderPreview(cell, current); scheduleMeasure(); }
+  if (cell.body !== current) { renderPreview(cell, current); scheduleMeasure(); pageTurn.invalidateCache(cell.date.slice(0, 7)); }
   cell.flag.hidden = !records.get(cell.date)?.conflict;
 }
 function scheduleMeasure() {
@@ -305,7 +358,7 @@ function scheduleMeasure() {
 }
 function clickOffset(cell, event) {
   const line = event.target.closest('.preview-line');
-  if (!line) return cell.body?.length || 0;
+  if (!line) return undefined;
   const text = line.querySelector('.line-text');
   const x = event.clientX, y = event.clientY;
   const pos = document.caretPositionFromPoint?.(x,y);
@@ -313,12 +366,30 @@ function clickOffset(cell, event) {
   const node = pos?.offsetNode ?? range?.startContainer;
   const start = Number(text.dataset.start);
   if (node?.nodeType === Node.TEXT_NODE && text.contains(node)) {
-    return start + (pos?.offset ?? range.startOffset);
+    return previewOffset(text, node, pos?.offset ?? range.startOffset);
   }
   return x <= text.getBoundingClientRect().left ? start : start + text.textContent.length;
 }
+function previewOffset(text, node, offset) {
+  const range = document.createRange();
+  range.selectNodeContents(text);
+  range.setEnd(node, offset);
+  return Number(text.dataset.start) + range.toString().length;
+}
+function previewSelection(cell) {
+  const selection = getSelection();
+  if (!selection.rangeCount || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  function point(node, offset) {
+    const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    const text = element.closest('.line-text');
+    if (text && cell.preview.contains(text)) return previewOffset(text, node, offset);
+  }
+  const from = point(range.startContainer, range.startOffset), to = point(range.endContainer, range.endOffset);
+  if (from != null && to != null) return [from, to];
+}
 function onCellClick(cell, event) {
-  if (!loaded || event.target.tagName === 'TEXTAREA') return;
+  if (!loaded || event.target.closest('.inline-editor')) return;
   if (event.target.closest('.conflict-flag')) { afterComposition(() => openConflict(cell.date)); return; }
   if (event.target.closest('.expand')) { afterComposition(() => openFull(cell.date)); return; }
   const check = event.target.closest('.check');
@@ -327,12 +398,14 @@ function onCellClick(cell, event) {
     afterComposition(() => {
       finishEditor();
       const before = cell.body;
-      writes.edit(cell.date, before, toggleTask(before, Number(check.dataset.line)));
-      updateCell(cell); syncAfterTyping();
+      const body = toggleNoteTask(before, Number(check.dataset.line));
+      if (body !== before && check.getAttribute('aria-checked') === 'false') celebrateCompletion(check);
+      writes.edit(cell.date, before, body);
+      updateCell(cell);
     });
     return;
   }
-  const offset = knownDates.has(cell.date) ? clickOffset(cell, event) : undefined;
+  const offset = knownDates.has(cell.date) ? (previewSelection(cell) ?? clickOffset(cell, event)) : undefined;
   afterComposition(() => activateDay(cell.date, offset));
 }
 function updateViewControls() {
@@ -362,52 +435,55 @@ function showYear(year) {
   mountYear($('year-sheet'), year, today, date => activateDay(date));
   updateStatus();
 }
-function switchMonth(next, turnDirection = 0) {
+function switchMonth(next, turnDirection = 0, turnOpts = {}) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(next) || next.startsWith('0000')) return;
   const changedMonth = next !== month;
   if (!turnDirection) pageTurn.cancel();
   if (!changedMonth && view === 'month') return;
+  const wasMonthView = view === 'month';
   finishEditor();
   month = next;
   view = 'month';
   updateViewControls();
-  if (turnDirection) {
+  if (turnDirection && wasMonthView) {
     const style = $('turn-style').value;
-    pageTurn.run(turnDirection, mountMonth, style);
-    if (!document.hidden && $('turn-sound').checked) {
+    pageTurn.run(turnDirection, mountMonth, style, turnOpts);
+    if (turnOpts.playSound !== false && !document.hidden && $('turn-sound').checked) {
       // A muted or unavailable audio output must never interrupt calendar navigation.
-      invoke('play_paper_sound', {style}).catch(() => {});
+      invoke('play_paper_sound', {style}).catch(() => {
+        if (style === 'curl') pageTurn.playFallbackSound(turnOpts.velocity ?? 2.2);
+      });
     }
   } else mountMonth();
   updateStatus();
   if (changedMonth || !loaded) {
     void refresh();
-    enqueueSync(month);
+    maybeAutoSync(month);
   }
 }
 function editorBody(state) {
-  const value = state.field.value;
-  if (value === state.lastValue) return state.before;
-  return state.crlf ? value.replace(/\n/g, '\r\n') : value;
+  const value = state.note.value();
+  return value === state.lastValue ? state.before : value;
 }
 function commit(state) {
-  if (!state || state.composing || state.field.value === state.lastValue) return;
+  if (!state || state.composing) return;
   const body = editorBody(state);
-  state.lastValue = state.field.value;
+  if (body === state.before) return;
+  state.lastValue = body;
   writes.edit(state.date, state.before, body);
   state.before = body;
   const cell = cells.get(state.date);
   if (cell) updateCell(cell);
-  syncAfterTyping();
 }
 function finishEditor() {
   requestedEdit = null;
   const state = editor;
   if (!state || state.composing) return;
+  state.note.flush();
   commit(state);
   editor = null;
   state.detach();
-  if (state.kind === 'inline') state.field.remove();
+  state.note.destroy();
   const cell = cells.get(state.date);
   if (cell) {
     cell.el.classList.remove('editing');
@@ -422,21 +498,29 @@ function afterComposition(action) {
   editor.afterComposition = action;
   editor.field.blur();
 }
-function editField(date, kind, field, source, selection) {
-  const state = {date, kind, field, before: source, composing: false, afterComposition: null};
-  field.value = source;
-  state.lastValue = field.value;
-  state.crlf = source.includes('\r\n') && !/(^|[^\r])\n/.test(source);
+function editField(date, kind, host, source, selection) {
+  const state = {date, kind, before: source, composing: false, afterComposition: null};
+  const label = kind === 'full' ? '当日完整计划' : dateLabel(date) + '计划';
+  const note = mountNoteEditor(host, source, label, () => commit(state));
+  const field = note.field;
+  Object.assign(state, {field, note, lastValue:note.value()});
   editor = state;
   const bindings = [];
-  function listen(type, handler) {
-    field.addEventListener(type, handler);
-    bindings.push([type, handler]);
+  function listen(type, handler, capture = false) {
+    field.addEventListener(type, handler, capture);
+    bindings.push([type, handler, capture]);
   }
-  state.detach = () => { for (const [type, handler] of bindings) field.removeEventListener(type, handler); };
+  state.detach = () => { for (const args of bindings) field.removeEventListener(...args); };
   listen('compositionstart', () => { state.composing = true; });
   listen('compositionend', () => {
+    state.endingComposition = true;
+    queueMicrotask(finishComposition);
+  });
+  function finishComposition() {
+    if (state !== editor) return;
     state.composing = false;
+    state.endingComposition = false;
+    state.note.flush();
     commit(state);
     const next = state.afterComposition;
     if (next) setTimeout(() => {
@@ -445,18 +529,18 @@ function editField(date, kind, field, source, selection) {
       next();
     }, 0);
     else if (state.kind === 'inline' && document.activeElement !== field) deferBlur();
-  });
-  listen('input', event => {
-    if (!event.isComposing && !state.composing) commit(state);
-  });
+  }
   function deferBlur() {
     // WebKit can deliver the final composition/input after focusout. Keep the
-    // original textarea and its date alive through that sequence.
+    // original editor and its date alive through that sequence.
     setTimeout(() => {
-      if (state === editor && !state.composing && !state.afterComposition && document.activeElement !== field) finishEditor();
+      if (state === editor && !state.composing && !state.afterComposition && document.activeElement !== field && !note.bar.contains(document.activeElement)) finishEditor();
     }, 0);
   }
-  if (kind === 'inline') listen('blur', deferBlur);
+  if (kind === 'inline') {
+    listen('blur', deferBlur);
+    note.bar.addEventListener('focusout', deferBlur);
+  }
   listen('keydown', event => {
     if (state.composing || event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -468,9 +552,8 @@ function editField(date, kind, field, source, selection) {
       if (kind === 'full') closeFull();
       else { finishEditor(); cells.get(date)?.el.focus(); }
     }
-  });
-  field.focus({preventScroll:true});
-  field.setSelectionRange(selection[0], selection[1]);
+  }, true);
+  note.select(selection);
   updateStatus();
 }
 function activateDay(date, offset, seed) {
@@ -490,13 +573,11 @@ function activateDay(date, offset, seed) {
     return;
   }
   const body = seed ?? bodyFor(date);
-  const selection = Array.isArray(offset) ? offset : [offset ?? body.length, offset ?? body.length];
+  const selection = typeof offset === 'number' ? [offset, offset] : offset;
   cell.el.classList.add('editing');
   cell.preview.style.visibility = 'hidden';
-  const field = document.createElement('textarea');
+  const field = document.createElement('div');
   field.className = 'inline-editor';
-  field.spellcheck = false;
-  field.setAttribute('aria-label', dateLabel(date) + '计划');
   cell.area.insertBefore(field, cell.expand);
   editField(date, 'inline', field, body, selection);
   updateCell(cell);
@@ -505,19 +586,23 @@ function activateDay(date, offset, seed) {
 function openFull(date) {
   pageTurn.cancel();
   const active = editor?.date === date ? editor : null;
+  active?.note.flush();
   const body = active ? editorBody(active) : bodyFor(date);
-  const selection = active ? [active.field.selectionStart, active.field.selectionEnd] : [body.length, body.length];
+  const selection = active?.note.selection();
   finishEditor();
   switchMonth(date.slice(0, 7));
   $('full-title').textContent = dateLabel(date);
   $('full').showModal();
-  editField(date, 'full', $('full-text'), body, selection);
+  const host = document.createElement('div');
+  $('full-text').append(host);
+  editField(date, 'full', host, body, selection);
 }
 function closeFull(returnToCell = true) {
   if (editor?.kind !== 'full') return;
-  const {date, field} = editor;
+  const {date} = editor;
+  editor.note.flush();
   const body = editorBody(editor);
-  const selection = [field.selectionStart, field.selectionEnd];
+  const selection = editor.note.selection();
   finishEditor();
   $('full').close();
   if (returnToCell) activateDay(date, selection, body);
@@ -554,7 +639,6 @@ $('connect-form').addEventListener('submit', async event => {
     if ($('preferences').open) $('preferences').close();
     blockedAuth = false;
     lastSyncError = '';
-    retryDelay = 3000;
     confirmedRepo = '';
     if (await refresh()) enqueueSync();
   } catch (error) {
@@ -598,7 +682,6 @@ $('resolve').addEventListener('click', async () => {
     $('conflict').close();
     conflictView = null;
     await refresh();
-    syncAfterTyping();
   } catch (error) {
     await refresh();
     const day = records.get(conflictView.date);
@@ -636,14 +719,21 @@ $('settings').addEventListener('click', () => afterComposition(() => {
   $('preferences').showModal();
 }));
 $('manage-sync').addEventListener('click', openConnection);
+$('manual-sync').addEventListener('click', () => {
+  if (!loaded || !snapshot.repo || syncing || !navigator.onLine) return;
+  if (blockedAuth) { openConnection(); return; }
+  lastSyncError = '';
+  enqueueSync(month);
+});
 $('choose-background').addEventListener('click', () => $('background-image').click());
-function movePeriod(direction) {
+function movePeriod(direction, animate = false) {
   if (view === 'year') showYear(String(Number(overviewMonth.slice(0, 4)) + direction).padStart(4, '0'));
-  else switchMonth(stepMonth(month, direction));
+  else switchMonth(stepMonth(month, direction), animate ? direction : 0, { playSound: false });
 }
-function navigate(command) {
+function navigate(command, animate = false) {
+  if (editor?.endingComposition) { queueMicrotask(() => navigate(command, animate)); return; }
   if (document.querySelector('dialog[open]') || editor?.composing) return;
-  pageTurn.cancel();
+  if (!animate) pageTurn.cancel();
   if (command === 'view-year' && view !== 'year') {
     overviewMonth = month;
     showYear(month.slice(0, 4));
@@ -652,11 +742,11 @@ function navigate(command) {
     switchMonth(overviewMonth);
     $('view-month').focus({preventScroll: true});
   } else if (command === 'prev' || command === 'next') {
-    movePeriod(command === 'prev' ? -1 : 1);
+    movePeriod(command === 'prev' ? -1 : 1, animate);
   }
 }
 for (const id of ['prev', 'next', 'view-month', 'view-year']) {
-  $(id).addEventListener('click', () => afterComposition(() => navigate(id)));
+  $(id).addEventListener('click', () => afterComposition(() => navigate(id, id === 'prev' || id === 'next')));
 }
 // AppKit owns key equivalents in the desktop app, including when a text field has focus.
 if (!window.__TAURI_INTERNALS__) {
@@ -671,7 +761,7 @@ if (!window.__TAURI_INTERNALS__) {
 }
 bindMonthWheel($('month-sheet'), {
   canNavigate: () => view === 'month' && !editor?.composing && !document.querySelector('dialog[open]'),
-  onStep: direction => switchMonth(stepMonth(month, direction), direction),
+  onStep: direction => switchMonth(stepMonth(month, direction), direction, { playSound: true }),
 });
 $('today').addEventListener('click', () => afterComposition(() => {
   const now = dateKey(new Date());
@@ -684,12 +774,14 @@ $('today').addEventListener('click', () => afterComposition(() => {
     return;
   }
   if (today !== now) { today = now; mountMonth(); }
-  switchMonth(today.slice(0, 7));
+  const targetMonth = today.slice(0, 7);
+  const dir = targetMonth === month ? 0 : (targetMonth > month ? 1 : -1);
+  switchMonth(targetMonth, dir, { playSound: false });
   cells.get(today)?.el.focus({preventScroll: true});
 }));
 $('retry').addEventListener('click', async () => {
-  if (statusAction === 'local') { writes.retry(); if (await writes.settle()) syncAfterTyping(); }
-  else if (statusAction === 'read') { if (await refresh()) enqueueSync(); }
+  if (statusAction === 'local') { writes.retry(); await writes.settle(); }
+  else if (statusAction === 'read') { if (await refresh()) maybeAutoSync(); }
   else if (statusAction === 'auth') afterComposition(openConnection);
   else if (statusAction === 'sync') enqueueSync();
   else if (statusAction === 'conflict') {
@@ -724,13 +816,14 @@ function updateToday() {
 }
 function resume() {
   updateToday();
-  if (readError) refresh().then(ok => { if (ok) enqueueSync(); });
-  else enqueueSync();
+  if (readError) refresh().then(ok => { if (ok) maybeAutoSync(); });
+  else maybeAutoSync();
 }
 window.addEventListener('online', resume);
 window.addEventListener('focus', resume);
 window.addEventListener('offline', updateStatus);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
+setInterval(() => maybeAutoSync(), AUTO_SYNC_CHECK_MS);
 new ResizeObserver(scheduleMeasure).observe($('days'));
 document.fonts.ready.then(scheduleMeasure);
 
@@ -746,6 +839,7 @@ window.riliPrepareClose = async () => {
     await ended;
     if (editor?.composing) return false;
   }
+  editor?.note.flush();
   commit(editor);
   if (workingOnConflict || connecting) return false;
   await appearance.settle();
@@ -759,6 +853,6 @@ async function initialize() {
     await window.__TAURI__.event.listen('calendar-changed', scheduleRead);
   }
   catch { /* The initial read also reports a missing desktop connection. */ }
-  if (await refresh()) enqueueSync();
+  if (await refresh()) maybeAutoSync();
 }
 void initialize();

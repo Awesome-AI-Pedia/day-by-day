@@ -94,3 +94,22 @@ test('长惯性尾巴持续减速时不会重复翻月，恢复施力即可继�
   for (let i = 61; i < 84; i++) wheel(i * 16, 15);
   assert.equal(steps[1], 1);
 });
+
+test('单次触控板轻拂（先加速后惯性衰减）与量化平尾只翻一页', () => {
+  const {steps, wheel} = calendarWheel();
+  const macFlick = [
+    6, 16, 30, 48, 60, 56, 52, 48, 44, 40, 36, 32, 28,
+    25, 22, 19, 16, 14, 12, 10, 8, 8, 7, 7, 6, 6, 5, 5, 4, 3, 2, 1,
+  ];
+  macFlick.forEach((dy, i) => wheel(i * 16, dy));
+  assert.deepEqual(steps, [1]);
+});
+
+test('单次平滑滚轮脉冲只翻一页，停顿后再次滚动正常翻下一页', () => {
+  const {steps, wheel} = calendarWheel();
+  [20, 45, 38, 26, 16, 9, 4, 2].forEach((dy, i) => wheel(i * 16, dy));
+  assert.deepEqual(steps, [1]);
+  [22, 44, 32, 14, 5].forEach((dy, i) => wheel(600 + i * 16, dy));
+  assert.deepEqual(steps, [1, 1]);
+});
+

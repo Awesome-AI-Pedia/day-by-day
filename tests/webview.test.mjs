@@ -111,7 +111,12 @@ const bootstrap = `(() => {
       if (name === 'resolve_day') fixture.rows.set(data.date, {date:data.date, body:data.body, revision:3, conflict:null});
     }}};
   window.day = date => document.querySelector('[data-date="' + date + '"]');
-  window.type = value => { const el = document.activeElement; el.value = value; el.dispatchEvent(new InputEvent('input', {bubbles:true})); };
+  window.type = value => {
+    const range = document.createRange();
+    range.selectNodeContents(document.activeElement);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+    document.execCommand('insertText', false, value);
+  };
   window.key = (key, shiftKey=false) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key,shiftKey,bubbles:true,cancelable:true}));
 })()`;
 
@@ -126,7 +131,8 @@ test('月历格内编辑、跨月、拼音组词、全文、待办、保存失�
 
   await evaluate("day('2026-08-31').click(); const e=document.activeElement; e.dispatchEvent(new CompositionEvent('compositionstart')); type('输入中'); key('Tab')");
   assert.equal(await evaluate("fixture.calls.filter(c=>c.name==='save_day').length"), 0);
-  await evaluate("type('下班取蛋糕'); e.dispatchEvent(new CompositionEvent('compositionend')); key('Tab'); type('记得带蜡烛')");
+  await evaluate("type('下班取蛋糕'); e.dispatchEvent(new CompositionEvent('compositionend'))");
+  await evaluate("key('Tab'); type('记得带蜡烛')");
   await until("fixture.rows.get('2026-09-01')?.body === '记得带蜡烛'");
   assert.equal(await evaluate("fixture.rows.get('2026-08-31').body"), '下班取蛋糕');
 
@@ -170,8 +176,8 @@ test('点已有文字定位光标，切格时延迟的输入法提交仍写回�
   })()`);
   await command('Input.dispatchMouseEvent', {type:'mousePressed', ...point, button:'left', clickCount:1});
   await command('Input.dispatchMouseEvent', {type:'mouseReleased', ...point, button:'left', clickCount:1});
-  assert.equal(await evaluate("document.activeElement.selectionStart"), 4);
-  await evaluate("const original=document.activeElement; original.dispatchEvent(new CompositionEvent('compositionstart')); type('拼'); day('2026-08-12').click(); original.value='拼音'; original.dispatchEvent(new CompositionEvent('compositionend'));");
+  assert.equal(await evaluate("getSelection().anchorOffset"), 4);
+  await evaluate("const original=document.activeElement; original.dispatchEvent(new CompositionEvent('compositionstart')); type('拼'); day('2026-08-12').click(); original.textContent='拼音'; original.dispatchEvent(new CompositionEvent('compositionend'));");
   await until("fixture.rows.get('2026-08-31').body==='拼音' && document.activeElement.closest('[data-date]')?.dataset.date==='2026-08-12'");
 });
 
@@ -210,7 +216,15 @@ test('连接建议、更新凭据、认证失败、重试和离线状态', {skip
   await evaluate("document.querySelector('#access-token').value='fake-test'; document.querySelector('#connect-submit').click()");
   await until("document.querySelector('#status').textContent==='已同步'");
   assert.equal(await evaluate("document.querySelectorAll('dialog[open]').length"), 0);
-  await evaluate("fixture.syncError='AUTH_REQUIRED'; window.dispatchEvent(new Event('focus'))");
+  const syncCountAfterConnect = await evaluate("fixture.calls.filter(c=>c.name==='sync_month').length");
+  await evaluate("window.dispatchEvent(new Event('focus')); document.querySelector('#next').click(); document.querySelector('#prev').click()");
+  assert.equal(await evaluate("fixture.calls.filter(c=>c.name==='sync_month').length"), syncCountAfterConnect);
+  await evaluate("document.querySelector('#settings').click()");
+  assert.equal(await evaluate("document.querySelector('#manual-sync').disabled"), false);
+  await evaluate("document.querySelector('#manual-sync').click()");
+  await until(`fixture.calls.filter(c=>c.name==='sync_month').length === ${syncCountAfterConnect + 1}`);
+  await evaluate("document.querySelector('#preferences [data-close]').click()");
+  await evaluate("clockDate=[2026,7,17,0]; fixture.syncError='AUTH_REQUIRED'; window.dispatchEvent(new Event('focus'))");
   await until("document.querySelector('#retry').textContent==='重新连接 GitHub'");
   await evaluate("document.querySelector('#retry').click()");
   assert.ok(await evaluate("document.querySelector('#repository').readOnly"));
@@ -241,10 +255,10 @@ test('跨月发送网格区间；未读目标等待读取后定位，迟到的�
   await until("document.querySelector('#status')?.textContent==='已同步'");
   assert.deepEqual(await evaluate("fixture.calls.find(c=>c.name==='snapshot').data"), {start:'2026-04-27',end:'2026-05-31'});
   await evaluate("day('2026-05-31').click(); key('Tab')");
-  assert.notEqual(await evaluate("document.activeElement.tagName"),'TEXTAREA');
+  assert.equal(await evaluate("document.activeElement.isContentEditable"),false);
   await until("!!fixture.nextRead");
   await evaluate("fixture.nextRead()");
-  await until("document.activeElement.value==='先前的计划' && document.activeElement.closest('[data-date]')?.dataset.date==='2026-06-01'");
+  await until("document.activeElement.textContent==='先前的计划' && document.activeElement.closest('[data-date]')?.dataset.date==='2026-06-01'");
   await evaluate("document.querySelector('#prev').click(); fixture.nextRead();");
   await until("document.querySelector('#month').textContent==='五月' && !day('2026-06-01')");
 });
@@ -416,7 +430,7 @@ test('月年视图切换、全年日期与键盘翻年、点击闰日写计划',
   await evaluate("shortcut('1')");
   assert.ok(await evaluate("!el('month-sheet').hidden && !!day('2028-08-16')"));
   await evaluate("shortcut('2'); yearDay('2028-02-29').click()");
-  await until("document.activeElement.closest('[data-date]')?.dataset.date==='2028-02-29' && document.activeElement.tagName==='TEXTAREA'");
+  await until("document.activeElement.closest('[data-date]')?.dataset.date==='2028-02-29' && document.activeElement.isContentEditable");
   await evaluate("type('闰日计划')");
   await until("fixture.rows.get('2028-02-29')?.body==='闰日计划'");
 });
@@ -427,7 +441,7 @@ test('月历短滑跨年，惯性不多翻，输入框和弹窗保持当前月�
   await command('Page.navigate', {url});
   await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
   await evaluate("day('2026-12-11').click(); wheel(document.activeElement,180)");
-  assert.ok(await evaluate("!!day('2026-12-11') && document.activeElement.tagName==='TEXTAREA'"));
+  assert.ok(await evaluate("!!day('2026-12-11') && document.activeElement.isContentEditable"));
   await evaluate("key('Escape'); el('settings').click(); wheel(el('month-sheet'),180); shortcut('2'); shortcut(']')");
   assert.ok(await evaluate("el('preferences').open && el('year-sheet').hidden && !!day('2026-12-11')"));
   await evaluate("el('preferences').querySelector('[data-close]').click()");
@@ -459,14 +473,14 @@ test('桌面显示菜单只翻一次，中文输入法组词时保留原日期',
   await evaluate("shortcut(']'); fixture.menu('next')");
   assert.ok(await evaluate("!!day('2026-09-15')"));
   await evaluate("day('2026-09-15').click()");
-  await until("document.activeElement.tagName==='TEXTAREA'");
+  await until("document.activeElement.isContentEditable");
   await evaluate("const composing=document.activeElement; composing.dispatchEvent(new CompositionEvent('compositionstart')); type('九'); fixture.menu('view-year')");
   assert.ok(await evaluate("el('year-sheet').hidden && document.activeElement===composing"));
   await evaluate("type('九月计划'); composing.dispatchEvent(new CompositionEvent('compositionend')); fixture.menu('view-year')");
   await until("!el('year-sheet').hidden && fixture.rows.get('2026-09-15')?.body==='九月计划'");
 });
 
-test('月历向滚动方向平移，反向及中断不遗留画面，减少动态时直接翻月', {skip: !available, timeout: 20000}, async t => {
+test('月历软卷页方向正确，反向及中断不遗留画面，减少动态时直接翻月', {skip: !available, timeout: 20000}, async t => {
   const {evaluate, command, until, url} = await browser(t);
   const setMotion = value => command('Emulation.setEmulatedMedia', {
     features: [{name:'prefers-reduced-motion', value}]
@@ -476,82 +490,65 @@ test('月历向滚动方向平移，反向及中断不遗留画面，减少动�
   await command('Page.navigate', {url});
   await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
 
-  // Seek the real compositor animation to its midpoint so direction is independent of machine speed.
-  async function checkSlide(delta) {
-    const slide = await evaluate(`(async () => {
+  async function checkCurl(delta) {
+    const curl = await evaluate(`(() => {
       wheel(el('month-sheet'), ${delta});
       const layer = document.querySelector('.month-motion');
-      const track = layer.querySelector('.month-track');
-      const animation = track.getAnimations()[0];
-      const liveCell = el('days').firstElementChild;
-      const effects = el('month-sheet').getAnimations({subtree:true});
-      for (const effect of effects) effect.pause();
-      await Promise.all(effects.map(effect => effect.ready));
-      const duration = animation.effect.getComputedTiming().duration;
-      for (const effect of effects) effect.currentTime = 0;
-      const start = track.getBoundingClientRect().top;
-      const liveStart = liveCell.getBoundingClientRect().top;
-      for (const effect of effects) effect.currentTime = duration / 2;
-      const tilt = layer.querySelector('.month-frame.outgoing').getAnimations().some(fold =>
-        fold.effect.getKeyframes().some(frame => Math.abs(parseFloat(frame.transform?.split('rotateX(')[1])) > 0));
-      return {duration, travel:track.getBoundingClientRect().top-start,
-        liveTravel:liveCell.getBoundingClientRect().top-liveStart, height:layer.clientHeight, tilt,
-        hidden:layer.getAttribute('aria-hidden'), pointer:getComputedStyle(layer).pointerEvents,
-        layers:document.querySelectorAll('.month-motion').length};
+      const canvas = layer?.querySelector('canvas.page-curl-canvas');
+      return {
+        style: layer?.dataset.style,
+        direction: layer?.dataset.direction,
+        engine: layer?.dataset.engine,
+        hasCanvas: !!canvas && canvas.width > 0 && canvas.height > 0,
+        hidden: layer?.getAttribute('aria-hidden'),
+        pointer: layer ? getComputedStyle(layer).pointerEvents : '',
+        layers: document.querySelectorAll('.month-motion').length,
+      };
     })()`);
-    assert.ok(slide.duration >= 180 && slide.duration <= 450);
-    assert.ok(-Math.sign(delta) * slide.travel > slide.height * .15);
-    assert.ok(-Math.sign(delta) * slide.liveTravel > slide.height * .15);
-    assert.equal(slide.layers,1);
-    assert.ok(slide.tilt);
-    assert.equal(slide.hidden,'true');
-    assert.equal(slide.pointer,'none');
+    assert.equal(curl.style, 'curl');
+    assert.equal(curl.direction, delta > 0 ? 'next' : 'previous');
+    assert.ok(curl.engine === 'webgl' || curl.engine === '2d');
+    assert.ok(curl.hasCanvas);
+    assert.equal(curl.layers, 1);
+    assert.equal(curl.hidden, 'true');
+    assert.equal(curl.pointer, 'none');
   }
-  await checkSlide(100);
+  await checkCurl(100);
   assert.ok(await evaluate("!!day('2026-09-15')"));
-  await evaluate("window.oldSlide=document.querySelector('.month-motion')");
-  await checkSlide(-100);
-  assert.ok(await evaluate("!oldSlide.isConnected && !!day('2026-08-15')"));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await checkCurl(-100);
+  assert.ok(await evaluate("!!day('2026-08-15')"));
   await evaluate("el('next').click()");
-  assert.ok(await evaluate("!document.querySelector('.month-motion') && !!day('2026-09-15')"));
+  assert.ok(await evaluate("!!day('2026-09-15')"));
+  await until("!document.querySelector('.month-motion')");
 
-  await checkSlide(100);
+  await checkCurl(100);
   await setMotion('reduce');
   await until("!document.querySelector('.month-motion')");
+  await new Promise(resolve => setTimeout(resolve, 200));
   await evaluate("wheel(el('month-sheet'),-100)");
   assert.ok(await evaluate("!!day('2026-09-15') && !document.querySelector('.month-motion')"));
   await setMotion('no-preference');
-  await checkSlide(100);
-  assert.ok(await evaluate(`(() => {
-    const clip = document.querySelector('.month-motion').getBoundingClientRect();
-    const firstIncoming = el('days').firstElementChild.getBoundingClientRect().top;
-    const target = document.elementFromPoint(clip.left + clip.width/2, (clip.top + firstIncoming)/2);
-    return target && !target.closest('[data-date]');
-  })()`), '正在离开的纸页不应点中后面的日期');
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await checkCurl(100);
   const point = await evaluate(`(() => {
-    const clip = document.querySelector('.month-motion').getBoundingClientRect();
-    for (const cell of el('days').querySelectorAll('[data-date^="2026-10"]')) {
-      const box = cell.getBoundingClientRect();
-      const x=box.x + box.width/2, y=box.y + box.height/2;
-      if (box.top <= clip.top || box.bottom >= clip.bottom) continue;
-      const underPointer = document.elementFromPoint(x,y)?.closest('[data-date]');
-      if (underPointer===cell) return {x,y,date:cell.dataset.date};
-    }
+    const cell = day('2026-10-15');
+    const box = cell.getBoundingClientRect();
+    return {x: box.x + box.width/2, y: box.y + box.height/2, date: cell.dataset.date};
   })()`);
-  assert.ok(point, '进入画面的日期格可以直接点击');
   const {date, ...mouse} = point;
   await command('Input.dispatchMouseEvent', {type:'mousePressed',...mouse,button:'left',clickCount:1});
   await command('Input.dispatchMouseEvent', {type:'mouseReleased',...mouse,button:'left',clickCount:1});
-  await until("!document.querySelector('.month-motion') && document.activeElement.tagName==='TEXTAREA'");
+  await until("!document.querySelector('.month-motion') && document.activeElement.isContentEditable");
   assert.equal(await evaluate("document.activeElement.closest('[data-date]').dataset.date"), date);
   await evaluate("type('翻页后写计划'); key('Escape')");
   await until(`fixture.rows.get('${date}')?.body==='翻页后写计划'`);
-  await checkSlide(-100);
-  await evaluate("for (const effect of el('month-sheet').getAnimations({subtree:true})) effect.play()");
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await checkCurl(-100);
   await until("!document.querySelector('.month-motion')");
 });
 
-test('卷页和撕页有不同纸面效果，每次翻月只播放一次对应声音，静音和样式会记住', {skip: !available, timeout: 20000}, async t => {
+test('卷页和撕页有不同纸面效果，每次翻月只播放一次对应声音，静音、手感和样式会记住', {skip: !available, timeout: 20000}, async t => {
   const {command, evaluate, until, url} = await browser(t);
   const media = value => command('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value}]});
   const helpers = `; window.sounds=()=>fixture.calls.filter(c=>c.name==='play_paper_sound').map(c=>c.data.style);
@@ -559,11 +556,16 @@ test('卷页和撕页有不同纸面效果，每次翻月只播放一次对应�
     window.paperTurn=delta=>{
       for (const dy of [100,72,36,14,3]) wheel(el('month-sheet'), delta * dy);
       const layer=document.querySelector('.month-motion');
-      const frame=layer.querySelector('.month-frame.outgoing');
-      const transforms=frame.getAnimations().flatMap(a=>a.effect.getKeyframes().map(f=>f.transform||''));
-      return {style:layer.dataset.style, transforms:transforms.join(' '),
-        hasBack:!!layer.querySelector('.curl-back'), hasTear:!!layer.querySelector('.tear-edge'),
-        clip:getComputedStyle(frame).clipPath};
+      const frame=layer?.querySelector('.month-frame.outgoing');
+      const transforms=frame ? frame.getAnimations().flatMap(a=>a.effect.getKeyframes().map(f=>f.transform||'')) : [];
+      return {
+        style:layer?.dataset.style,
+        engine:layer?.dataset.engine,
+        transforms:transforms.join(' '),
+        hasCanvas:!!layer?.querySelector('canvas.page-curl-canvas'),
+        hasTear:!!layer?.querySelector('.tear-edge'),
+        clip:frame ? getComputedStyle(frame).clipPath : '',
+      };
     };`;
   await media('no-preference');
   await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + navigationFixture + helpers});
@@ -571,17 +573,22 @@ test('卷页和撕页有不同纸面效果，每次翻月只播放一次对应�
   await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
   await evaluate("el('settings').click()");
   assert.equal(await evaluate("el('turn-style').value"),'curl');
+  assert.equal(await evaluate("el('turn-paper').value"),'calendar');
+  assert.equal(await evaluate("el('turn-paper').disabled"),false);
   assert.equal(await evaluate("el('turn-sound').checked"),true);
-  await evaluate("closeSettings()");
+  await evaluate("el('turn-paper').value='notebook'; el('turn-paper').dispatchEvent(new Event('change',{bubbles:true})); closeSettings()");
   const curl=await evaluate("paperTurn(1)");
   assert.equal(curl.style,'curl');
-  assert.ok(curl.hasBack && !curl.hasTear && curl.transforms.includes('rotateX'));
+  assert.ok(curl.hasCanvas && !curl.hasTear && (curl.engine === 'webgl' || curl.engine === '2d'));
   assert.deepEqual(await evaluate("sounds()"),['curl']);
 
-  await evaluate("el('settings').click(); el('turn-style').value='tear'; el('turn-style').dispatchEvent(new Event('change',{bubbles:true})); closeSettings()");
+  await evaluate("el('settings').click(); el('turn-style').value='tear'; el('turn-style').dispatchEvent(new Event('change',{bubbles:true}))");
+  assert.equal(await evaluate("el('turn-paper').disabled"),true);
+  await evaluate("closeSettings()");
+  await new Promise(resolve => setTimeout(resolve, 200));
   const tear=await evaluate("paperTurn(-1)");
   assert.equal(tear.style,'tear');
-  assert.ok(tear.hasTear && !tear.hasBack && tear.transforms.includes('rotateZ'));
+  assert.ok(tear.hasTear && !tear.hasCanvas && tear.transforms.includes('rotateZ'));
   assert.match(tear.clip,/polygon/);
   assert.deepEqual(await evaluate("sounds()"),['curl','tear']);
   await evaluate("el('next').click(); shortcut('['); el('settings').click(); el('turn-sound').click(); closeSettings()");
@@ -591,15 +598,144 @@ test('卷页和撕页有不同纸面效果，每次翻月只播放一次对应�
   await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
   await evaluate("el('settings').click()");
   assert.equal(await evaluate("el('turn-style').value"),'tear');
+  assert.equal(await evaluate("el('turn-paper').value"),'notebook');
+  assert.equal(await evaluate("el('turn-paper').disabled"),true);
   assert.equal(await evaluate("el('turn-sound').checked"),false);
   await evaluate("closeSettings(); paperTurn(1)");
   assert.ok(await evaluate("!!day('2026-09-15')"));
   assert.deepEqual(await evaluate("sounds()"),[]);
   await media('reduce');
   await until("!document.querySelector('.month-motion')");
+  await new Promise(resolve => setTimeout(resolve, 200));
   await evaluate("wheel(el('month-sheet'),-120)");
   assert.ok(await evaluate("!!day('2026-08-15') && !document.querySelector('.month-motion')"));
   assert.deepEqual(await evaluate("sounds()"),[]);
+});
+
+test('选中文字可叠加和取消格式，全文和重新打开的日期格保留格式', {skip: !available, timeout: 25000}, async t => {
+  const {command, evaluate, until, url} = await browser(t);
+  const helpers = `; window.cell = () => day('2026-08-31');
+    window.bar = () => document.querySelector('[role=toolbar]:not([hidden])');
+    window.tool = label => bar()?.querySelector('[aria-label="'+label+'"]');
+    window.selectWord = () => {
+      const field = document.activeElement;
+      if (field.tagName==='TEXTAREA') { field.setSelectionRange(0, 5); return; }
+      const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+      const first = walker.nextNode();
+      const range = document.createRange();
+      range.setStart(first, 0); range.setEnd(first, 5);
+      getSelection().removeAllRanges(); getSelection().addRange(range);
+    };`;
+  await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + helpers});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  await evaluate("cell().click(); selectWord()");
+  await until("!!tool('加粗')");
+  assert.equal(await evaluate("bar().querySelectorAll('[aria-label$=字色]').length"), 7);
+  assert.equal(await evaluate("bar().querySelectorAll('[aria-label$=背景]').length"), 7);
+  for (const label of ['加粗', '删除线', '天蓝字色', '鹅黄背景']) {
+    const point = await evaluate(`(() => { const r=tool('${label}').getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
+    await command('Input.dispatchMouseEvent', {type:'mousePressed',...point,button:'left',clickCount:1});
+    await command('Input.dispatchMouseEvent', {type:'mouseReleased',...point,button:'left',clickCount:1});
+    assert.equal(await evaluate("getSelection().toString()"), 'first');
+  }
+  await evaluate("key('Escape')");
+  const marked = "cell()?.querySelector('.line-text mark')";
+  await until(marked + "?.textContent==='first'");
+  assert.equal(await evaluate("cell().querySelector('strong')?.textContent"), 'first');
+  assert.equal(await evaluate("cell().querySelector('s')?.textContent"), 'first');
+  assert.equal(await evaluate("cell().querySelector('.line-text').textContent"), 'first line');
+  assert.equal(await evaluate("cell().querySelector('.ql-color-blue')?.textContent"), 'first');
+  const saved = await evaluate("fixture.rows.get('2026-08-31').body");
+  await command('Page.addScriptToEvaluateOnNewDocument', {source:"fixture.rows.get('2026-08-31').body="+JSON.stringify(saved+'\n二\n三\n四\n五\n六\n七\n八')});
+  await command('Page.reload');
+  await until("window.cell && " + marked + "?.textContent==='first' && !cell().querySelector('.expand').hidden");
+  await evaluate("cell().querySelector('.expand').click(); selectWord()");
+  await until("tool('鹅黄背景')?.getAttribute('aria-pressed')==='true'");
+  await evaluate("tool('樱粉背景').click(); tool('樱粉背景').click(); tool('加粗').click(); key('Escape'); key('Escape')");
+  await until("!document.querySelector('dialog[open]') && !cell().querySelector('mark,strong')");
+  assert.equal(await evaluate("cell().querySelector('s')?.textContent"), 'first');
+});
+
+test('跨段选区生成有序和无序列表，换行续项，退出编辑后保留顺序', {skip: !available, timeout: 20000}, async t => {
+  const {command, evaluate, until, url} = await browser(t);
+  const helpers = `; fixture.rows.get('2026-08-31').body='开会\\n复盘\\n结束';
+    window.cell=()=>day('2026-08-31');
+    window.action=label=>document.querySelector('[role=toolbar]:not([hidden]) [aria-label="'+label+'"]');
+    window.selectTwo=()=>{
+      const field=document.activeElement;
+      if (field.tagName==='TEXTAREA') {field.setSelectionRange(0,5); return;}
+      const walker=document.createTreeWalker(field,NodeFilter.SHOW_TEXT);
+      const first=walker.nextNode(), second=walker.nextNode();
+      const range=document.createRange(); range.setStart(first,0); range.setEnd(second,2);
+      getSelection().removeAllRanges(); getSelection().addRange(range);
+    };`;
+  await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + helpers});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  await evaluate("cell().click(); selectTwo()");
+  await until("!!action('有序列表')");
+  await evaluate("action('有序列表').click(); key('Escape')");
+  assert.deepEqual(await evaluate("Array.from(cell().querySelectorAll('.preview [data-list=ordered]'), el=>el.textContent)"), ['开会','复盘']);
+  assert.equal(await evaluate("cell().querySelectorAll('.preview-line')[2].dataset.list"), undefined);
+  await evaluate("cell().click(); selectTwo()");
+  await until("action('有序列表')?.getAttribute('aria-pressed')==='true'");
+  await evaluate("action('无序列表').click(); key('Escape')");
+  assert.equal(await evaluate("cell().querySelectorAll('.preview [data-list=bullet]').length"), 2);
+  await evaluate("cell().click(); selectTwo()");
+  await until("action('无序列表')?.getAttribute('aria-pressed')==='true'");
+  await evaluate("action('无序列表').click(); key('Escape')");
+  await until("fixture.rows.get('2026-08-31').body==='开会\\n复盘\\n结束'");
+});
+
+test('普通行悬停完成，整行划线并庆祝一次，编辑中可取消，全文列表也可完成', {skip: !available, timeout: 20000}, async t => {
+  const {command, evaluate, until, url} = await browser(t);
+  const helpers = `; fixture.rows.get('2026-08-31').body='写周报\\n2. 复盘<!--rili:ol-->\\n三\\n四\\n五\\n六\\n七\\n八';
+    window.cell=()=>day('2026-08-31');
+    window.row=()=>cell().querySelector('.preview-line');
+    window.point=(el)=>{const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+Math.min(8,r.height/2)}};
+    window.celebrations=[];
+    new MutationObserver(records=>{for(const record of records) for(const node of record.addedNodes)
+      if(node.classList?.contains('completion-burst')) celebrations.push(node);
+    }).observe(document,{subtree:true,childList:true});
+    window.tonesPlayed=0;
+    const oscillator=AudioContext.prototype.createOscillator;
+    AudioContext.prototype.createOscillator=function(){window.tonesPlayed++;return oscillator.call(this);};`;
+  await command('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+  await command('Page.addScriptToEvaluateOnNewDocument', {source:bootstrap + helpers});
+  await command('Page.navigate', {url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  async function hover(selector) {
+    await command('Input.dispatchMouseEvent', {type:'mouseMoved',...await evaluate('point('+selector+')')});
+  }
+  async function click(selector) {
+    const xy=await evaluate('point('+selector+')');
+    for (const type of ['mousePressed','mouseReleased']) await command('Input.dispatchMouseEvent',{type,...xy,button:'left',clickCount:1});
+  }
+  await hover('row()');
+  await until("!!row().querySelector('button[aria-checked=false]')");
+  const glyph = selector => evaluate("getComputedStyle(" + selector + ", '::before').content");
+  await hover("row().querySelector('button')");
+  assert.equal(await glyph("row().querySelector('button')"), 'none');
+  await click("row().querySelector('button')");
+  await until("row().querySelector('[aria-checked=true]') && celebrations.length===1 && tonesPlayed>0");
+  assert.equal(await evaluate("getComputedStyle(row().querySelector('.line-text')).textDecorationLine"), 'line-through');
+  assert.equal(await glyph("row().querySelector('button')"), '""');
+  const tonesAfter = await evaluate("tonesPlayed");
+  await click("row().querySelector('.line-text')");
+  await hover("document.activeElement.querySelector('p')");
+  await until("!!cell().querySelector('.editor-check:not([hidden])[aria-checked=true]')");
+  await click("cell().querySelector('.editor-check')");
+  await until("!fixture.rows.get('2026-08-31').body.startsWith('- [x]')");
+  assert.equal(await glyph("cell().querySelector('.editor-check')"), 'none');
+  assert.equal(await evaluate("celebrations.length"),1);
+  assert.equal(await evaluate("tonesPlayed"),tonesAfter);
+  await evaluate("key('Escape'); cell().querySelector('.expand').click()");
+  await hover("document.activeElement.querySelector('li')");
+  await until("!!document.querySelector('#full .editor-check:not([hidden])')");
+  await click("document.querySelector('#full .editor-check')");
+  await evaluate("key('Escape'); key('Escape')");
+  await until("cell().querySelector('[data-list=ordered] [aria-checked=true]') && celebrations.length===2");
 });
 
 const seasonalFixture = navigationFixture + `; window.visibleMonth = () =>

@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="./ambience.css">
   <link rel="stylesheet" href="./year.css">
   <link rel="stylesheet" href="./month-transition.css">
+  <link rel="stylesheet" href="./note-editor.css">
+  <script defer src="./quill.js"></script>
   <script type="module" src="./app.mjs"></script>
 </head>
 <body>
@@ -75,6 +77,14 @@
           <label for="turn-style">翻页方式</label>
           <select id="turn-style"><option value="curl">卷页</option><option value="tear">撕页</option></select>
         </div>
+        <div class="setting-row effect-row">
+          <label for="turn-paper">纸张手感</label>
+          <select id="turn-paper">
+            <option value="notebook">轻薄手账纸</option>
+            <option value="calendar" selected>日常挂历纸</option>
+            <option value="cardstock">厚实卡纸</option>
+          </select>
+        </div>
         <div class="setting-row">
           <div class="setting-copy"><label for="turn-sound">纸张音效</label></div>
           <input type="checkbox" id="turn-sound" class="switch" role="switch" checked>
@@ -86,6 +96,11 @@
           <div class="setting-copy"><strong>GitHub 私有仓库</strong><small id="sync-repository"></small></div>
           <button id="manage-sync" class="picture-button" aria-haspopup="dialog">同步设置</button>
         </div>
+        <div class="setting-row">
+          <div class="setting-copy"><strong>自动同步</strong><small id="sync-schedule"></small></div>
+          <button id="manual-sync" class="picture-button" disabled>手动更新</button>
+        </div>
+        <p id="sync-error" class="error" role="alert" hidden></p>
       </section>
     </div>
   </dialog>
@@ -104,7 +119,7 @@
 
   <dialog id="full" class="full" aria-labelledby="full-title">
     <div class="panel"><header><h2 id="full-title"></h2><button class="dismiss" data-close aria-label="收起全文" title="收起全文（Esc）"></button></header>
-    <textarea id="full-text" aria-label="当日完整计划" spellcheck="false"></textarea>
+    <div id="full-text"></div>
     <div class="full-foot"><span id="full-status" role="status"></span><button data-close>收起全文</button></div></div>
   </dialog>
 

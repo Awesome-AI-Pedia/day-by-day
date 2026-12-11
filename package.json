@@ -6,9 +6,13 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build --bundles app",
-    "test": "node --test tests/*.test.*"
+    "test": "node --test tests/*.test.*",
+    "postinstall": "node scripts/prepare-editor.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.0"
+  },
+  "dependencies": {
+    "quill": "2.0.3"
   }
 }
