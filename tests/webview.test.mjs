@@ -21,7 +21,7 @@ async function browser(t) {
     if (!/^(?:assets\/)?[\w-][\w.-]*$/.test(file)) { res.writeHead(404).end(); return; }
     try {
       const contents = await readFile(path.join(web, file));
-      const types = {'.html': 'text/html', '.css': 'text/css', '.mjs': 'application/javascript', '.webp': 'image/webp'};
+      const types = {'.html': 'text/html', '.css': 'text/css', '.mjs': 'application/javascript', '.webp': 'image/webp', '.mp3': 'audio/mpeg'};
       res.writeHead(200, {
         'Content-Type': types[path.extname(file)] || 'application/octet-stream',
         'Content-Security-Policy': csp,

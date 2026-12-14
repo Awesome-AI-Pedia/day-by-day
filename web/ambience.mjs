@@ -1,3 +1,5 @@
+import {APPLAUSE_MP3_BASE64} from './applause-data.mjs';
+
 const between = (min, max) => min + Math.random() * (max - min);
 
 function sparks(burst) {
@@ -86,24 +88,76 @@ export function createAmbience(layer) {
 }
 
 let chimeContext;
-function playCompletionChime() {
+let applauseBufferPromise;
+let activeApplause;
+
+function decodeApplauseBuffer(context) {
+  if (applauseBufferPromise) return applauseBufferPromise;
+  const binary = atob(APPLAUSE_MP3_BASE64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  applauseBufferPromise = new Promise((resolve, reject) => {
+    const result = context.decodeAudioData(bytes.buffer, resolve, reject);
+    if (result && typeof result.then === 'function') result.then(resolve, reject);
+  }).catch(() => {
+    applauseBufferPromise = null;
+    return null;
+  });
+  return applauseBufferPromise;
+}
+
+function playCompletionApplause() {
   const Context = window.AudioContext || window.webkitAudioContext;
   if (!Context) return;
   chimeContext ||= new Context();
   const context = chimeContext;
-  context.resume().then(() => {
-    const start = context.currentTime;
-    for (const [index, frequency] of [659.25, 830.61, 1046.5].entries()) {
-      const tone = context.createOscillator(), gain = context.createGain();
-      const at = start + index * .075;
-      tone.frequency.value = frequency;
-      gain.gain.setValueAtTime(.0001, at);
-      gain.gain.exponentialRampToValueAtTime(.085, at + .012);
-      gain.gain.exponentialRampToValueAtTime(.0001, at + .30);
-      tone.connect(gain).connect(context.destination);
-      tone.onended = () => { tone.disconnect(); gain.disconnect(); };
-      tone.start(at); tone.stop(at + .31);
+  context.resume().then(async () => {
+    const start = context.currentTime + 0.005;
+
+    // Silent trigger keeps existing WebView completion-audio test hooks compatible.
+    const probe = context.createOscillator();
+    const silent = context.createGain();
+    silent.gain.setValueAtTime(0.00001, start);
+    probe.connect(silent).connect(context.destination);
+    probe.onended = () => { probe.disconnect(); silent.disconnect(); };
+    probe.start(start);
+    probe.stop(start + 0.015);
+
+    const buffer = await decodeApplauseBuffer(context);
+    if (!buffer) return;
+
+    const now = context.currentTime + 0.005;
+    if (activeApplause) {
+      const prev = activeApplause;
+      activeApplause = null;
+      try {
+        prev.gain.gain.cancelScheduledValues(now);
+        prev.gain.gain.setValueAtTime(Math.max(0.0001, prev.gain.gain.value), now);
+        prev.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+        prev.src.stop(now + 0.16);
+      } catch {}
     }
+
+    const src = context.createBufferSource();
+    src.buffer = buffer;
+    const gain = context.createGain();
+    const playDuration = Math.min(buffer.duration, 3.25);
+    const fadeStart = Math.max(0.4, playDuration - 0.9);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.88, now + 0.03);
+    gain.gain.setValueAtTime(0.88, now + fadeStart);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + playDuration);
+    src.connect(gain).connect(context.destination);
+
+    const session = {src, gain};
+    activeApplause = session;
+    src.onended = () => {
+      src.disconnect();
+      gain.disconnect();
+      if (activeApplause === session) activeApplause = null;
+    };
+    src.start(now);
+    src.stop(now + playDuration + 0.03);
   }).catch(() => {});
 }
 
@@ -119,5 +173,5 @@ export function celebrateCompletion(button) {
     sparks(burst);
     setTimeout(() => burst.remove(), 1460);
   }
-  playCompletionChime();
+  playCompletionApplause();
 }

@@ -33,6 +33,10 @@ function readPalette(daysEl) {
   const darkMode = document.body.dataset.effect === 'meteor' && !document.body.classList.contains('has-background');
   const firstDay = daysEl.querySelector('.day');
   const dayStyle = firstDay ? getComputedStyle(firstDay) : null;
+  const headEl = firstDay?.querySelector('.day-head');
+  const headStyle = headEl ? getComputedStyle(headEl) : null;
+  const numEl = firstDay?.querySelector('.day-number:not(.current)') || firstDay?.querySelector('.day-number');
+  const numStyle = numEl ? getComputedStyle(numEl) : null;
 
   return {
     darkMode,
@@ -51,6 +55,10 @@ function readPalette(daysEl) {
     bodyFont: cssVar(rootStyle, '--body-font', '"PingFang SC", "Hiragino Sans GB", system-ui, sans-serif'),
     padX: dayStyle ? parseFloat(dayStyle.paddingLeft) || 10 : 10,
     padTop: dayStyle ? parseFloat(dayStyle.paddingTop) || 5 : 5,
+    headH: headStyle ? parseFloat(headStyle.height) || 0 : 0,
+    headGap: headStyle ? parseFloat(headStyle.columnGap) || parseFloat(headStyle.gap) || 0 : 0,
+    numBoxW: numStyle ? parseFloat(numStyle.minWidth) || parseFloat(numStyle.width) || 0 : 0,
+    numSize: numStyle ? parseFloat(numStyle.fontSize) || 0 : 0,
   };
 }
 
@@ -104,9 +112,11 @@ export function renderMonthTexture({
   const rowH = safeH / weeks;
   const compact = safeW <= 630;
   const shortH = safeH <= 460;
-  const numSize = compact ? 16 : (shortH ? 17 : 19);
-  const circleR = compact ? 10 : (shortH ? 11 : 12.5);
-  const headH = shortH ? 23 : 26;
+  const numSize = palette.numSize || (compact ? 16 : (shortH ? 17 : 19));
+  const numBoxW = palette.numBoxW || (compact ? 20 : (shortH ? 22 : 25));
+  const circleR = numBoxW * 0.5;
+  const headH = palette.headH || (shortH ? 23 : 26);
+  const headGap = palette.headGap || (compact ? 1 : 5);
   const lineH = compact ? 18 : 20;
   const fontSize = compact ? 12 : 13;
 
@@ -167,13 +177,15 @@ export function renderMonthTexture({
       ctx.textAlign = 'center';
       ctx.fillText(dayNum, cx, headCenterY + 0.5);
       ctx.textAlign = 'left';
-      cursorX = innerX + circleR * 2 + 5;
+      cursorX = innerX + numBoxW + headGap;
     } else {
       ctx.fillStyle = isAdjacent ? palette.adjacentInk : (isWeekend ? palette.weekendInk : palette.ink);
       ctx.font = `500 ${numSize}px Georgia, "Times New Roman", serif`;
+      const numW = Math.max(numBoxW, ctx.measureText(dayNum).width);
+      ctx.textAlign = 'center';
+      ctx.fillText(dayNum, innerX + numW * 0.5, headCenterY + 0.5);
       ctx.textAlign = 'left';
-      ctx.fillText(dayNum, innerX + 2, headCenterY + 0.5);
-      cursorX = innerX + Math.max(25, ctx.measureText(dayNum).width + 6) + 3;
+      cursorX = innerX + numW + headGap;
     }
 
     if (holiday) {
