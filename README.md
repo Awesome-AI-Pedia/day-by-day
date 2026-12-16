@@ -1,6 +1,21 @@
-# 月历
+# 心迹
 
-一张可以直接写计划的 Mac 月历。点进日期格输入，回车换行，Tab 切到后一天，Shift + Tab 回到前一天。写多了可以展开全文，按 Esc 收起。把指针移到一行右侧，点圆形勾选按钮即可完成任务，整行会划线，并播放礼花与提示音。再点一次可以恢复。
+心迹是 Mac 上的日历和记事本。两三行计划，直接写进日期格。想记下更多细节，就给那一天添一篇笔记。
+
+**[下载心迹 v0.6.1 通用安装包](https://github.com/Awesome-AI-Pedia/day-by-day/releases/download/v0.6.1/Xinji-0.6.1-macOS-universal.dmg)**　适用于 macOS 13 及以上的 Apple 芯片和 Intel Mac · [版本说明与校验值](https://github.com/Awesome-AI-Pedia/day-by-day/releases/latest)
+
+打开 DMG，将「心迹」拖入「应用程序」。本版采用临时签名，未经 Apple 公证，首次打开时 macOS 可能会拦截。
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/preview/month.webp">
+  <img src="docs/preview/tour.webp" width="100%" alt="心迹使用演示。从月历上的西湖骑行计划，到关联的路线与清单，搜索「西湖」找回计划和笔记，再用年历查看假期。">
+</picture>
+
+查看大图　[月历](docs/preview/month.webp) · [记事本](docs/preview/notebook.webp) · [全局搜索](docs/preview/search.webp) · [年历](docs/preview/year.webp)
+
+## 写计划
+
+点进日期格输入，回车换行，Tab 切到后一天，Shift + Tab 回到前一天。写多了可以展开全文，按 Esc 收起。把指针移到一行右侧，点圆形勾选按钮即可完成任务，整行会划线，并播放礼花与提示音。再点一次可以恢复。
 
 选中文字即可加粗、加删除线，或从七种字色和七种背景色中搭配。选中一段或多段可切换有序列表和无序列表。日期格和「展开全文」都支持这些操作。
 
@@ -12,8 +27,8 @@
 | ⌘2 | 切到年视图 |
 | ⌘3 | 打开记事本 |
 | ⌘N | 新建笔记 |
-| ⌘K | 在月历里打开全局搜索 |
-| ⌘⌥K | 月历运行时，从其他应用唤起全局搜索，可在设置中换成 ⌘⌥F 或关闭 |
+| ⌘K | 在心迹里打开全局搜索 |
+| ⌘⌥K | 心迹运行时，从其他应用唤起全局搜索，可在设置中换成 ⌘⌥F 或关闭 |
 | ⌥空格 | 在其他应用上方打开随手记，可在设置中改键或关闭 |
 | ⌘[ / ⌘] | 按当前视图切到上一个或下一个月、年 |
 
@@ -23,7 +38,7 @@
 
 ## 菜单栏快速面板
 
-点 Mac 菜单栏的日历图标查看今天和明天的计划摘要，点日期或计划即可编辑。面板可直接打开随手记、全局搜索或主窗口。启用面板后，关闭主窗口会锁定私密空间并让月历留在菜单栏。按 ⌘Q 可完全退出。面板默认开启，可在「设置 → 记事本」中关闭。
+点 Mac 菜单栏的日历图标查看今天和明天的计划摘要，点日期或计划即可编辑。面板可直接打开随手记、全局搜索或主窗口。启用面板后，关闭主窗口会锁定私密空间并让心迹留在菜单栏。按 ⌘Q 可完全退出。面板默认开启，可在「设置 → 记事本」中关闭。
 
 ## 全局搜索
 
@@ -49,15 +64,15 @@
 
 ## 本机备份
 
-在有内容的日期，月历会在当天首次启动或跨过午夜时自动创建快照。空数据库会在有记录后再备份。快照保存在本机应用数据目录的 `Backups` 文件夹中，保留最近 30 个自然日。私密笔记保持加密，普通笔记和计划以普通 SQLite 数据保存。备份文件不会上传到 GitHub。
+在有内容的日期，心迹会在当天首次启动或跨过午夜时自动创建快照。空数据库会在有记录后再备份。快照保存在本机应用数据目录的 `Backups` 文件夹中，保留最近 30 个自然日。私密笔记保持加密，普通笔记和计划以普通 SQLite 数据保存。备份文件不会上传到 GitHub。
 
 在「设置 → 本机备份」点「立即备份」可另外保存一份当前快照，重复操作只更新当天的手动快照。点「选择备份」可找回单条记录。计划会追加到对应日期，笔记会生成独立副本，恢复后的内容按日常规则同步。恢复私密笔记前，请先解锁对应的私密空间。
 
 ## 使用
 
-1. 打开「月历」即可开始写。应用将编辑保存到本机 SQLite。
+1. 打开「心迹」即可开始写。应用将编辑保存到本机 SQLite。
 2. 已经用访问令牌连接的 Mac 可继续使用，无需重新登录。首次设置时，打开「设置 → 同步设置」，点「安装同步应用」，为 [Day-by-Day for Mac](https://github.com/apps/day-by-day-for-mac) 选择专用的私有内容仓库。组织仓库可能需要组织管理员批准。
-3. 点「使用 GitHub 登录」，在 GitHub 输入月历显示的一次性代码，核对应用名称并授权。回到月历，选择仓库，点「连接并同步」。若仓库没有出现，请检查安装范围、Contents 读写权限和个人写权限，再刷新列表。已经绑定的客户端只能重新连接原仓库。
+3. 点「使用 GitHub 登录」，在 GitHub 输入心迹显示的一次性代码，核对应用名称并授权。回到心迹，选择仓库，点「连接并同步」。若仓库没有出现，请检查安装范围、Contents 读写权限和个人写权限，再刷新列表。已经绑定的客户端只能重新连接原仓库。
 4. 「退出登录」会清除当前 Mac 的钥匙串凭据，保留本机数据和仓库绑定。可在 [GitHub 账户设置](https://github.com/settings/apps/authorizations) 撤销应用授权。也可展开「使用已有访问令牌」，继续使用限定仓库的 [细粒度访问令牌](https://github.com/settings/personal-access-tokens/new)。
 
 ### 自动同步
@@ -68,7 +83,7 @@
 
 ### GitHub App 配置
 
-内置同步应用只使用 Contents 读写和 Metadata 只读权限。按 [GitHub 设备授权流程](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token) 登录后，月历会将凭据保存到 macOS 钥匙串，在同步时[自动刷新](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)。客户端无需保存 GitHub App 私钥或 Client Secret。授权被撤销或刷新凭据过期时需重新登录。
+内置同步应用只使用 Contents 读写和 Metadata 只读权限。按 [GitHub 设备授权流程](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token) 登录后，心迹会将凭据保存到 macOS 钥匙串，在同步时[自动刷新](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)。客户端无需保存 GitHub App 私钥或 Client Secret。授权被撤销或刷新凭据过期时需重新登录。
 
 尚未绑定的客户端可选「新建私有仓库」。[个人账户建库接口](https://docs.github.com/en/rest/repos/repos#create-a-repository-for-the-authenticated-user) 需要 Administration 写权限，因此建库入口使用单独注册的 GitHub App。建库应用需启用 Device Flow 并完成安装。可在「设置建库应用」中填写该应用公开的 Client ID 和网址简称，也可在构建时设置 `RILI_CREATE_CLIENT_ID`、`RILI_CREATE_APP_SLUG`。建库操作在显示账户和仓库名后再次确认，建库凭据只保留在本次操作的内存中。建库后请将同步应用安装到新仓库，再通过同步应用登录。没有建库应用时，也可自行在 GitHub 创建私有仓库后连接。
 
@@ -110,4 +125,4 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 npm run build -- --target universal-apple-darwin
 ```
 
-产物在 `src-tauri/target/universal-apple-darwin/release/bundle/macos/月历.app`。如需预填首次连接的仓库名，可在构建时设置 `RILI_DEFAULT_REPO=owner/private-repository`。每台 Mac 独立登录。
+产物在 `src-tauri/target/universal-apple-darwin/release/bundle/macos/心迹.app`。如需预填首次连接的仓库名，可在构建时设置 `RILI_DEFAULT_REPO=owner/private-repository`。每台 Mac 独立登录。

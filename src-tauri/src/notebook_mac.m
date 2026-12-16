@@ -86,7 +86,7 @@ int book_notification(const char *key, double seconds) {
                              completionHandler:^(BOOL granted, NSError *error) {
             if (!granted || error) { dispatch_semaphore_signal(done); return; }
             UNMutableNotificationContent *body = [UNMutableNotificationContent new];
-            body.title = @"月历 · 笔记提醒";
+            body.title = @"心迹 · 笔记提醒";
             body.body = [identifier hasPrefix:@"test-"] ? @"这是一条测试通知。" : @"有一篇笔记到了提醒时间。";
             body.sound = UNNotificationSound.defaultSound;
             NSTimeInterval delay = seconds - NSDate.date.timeIntervalSince1970;
@@ -157,8 +157,8 @@ int book_test_notification(void) {
 - (instancetype)init {
     if (!(self = [super init])) return nil;
     _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    _item.button.image = [NSImage imageWithSystemSymbolName:@"calendar" accessibilityDescription:@"月历快速面板"];
-    _item.button.toolTip = @"月历快速面板";
+    _item.button.image = [NSImage imageWithSystemSymbolName:@"calendar" accessibilityDescription:@"心迹快速面板"];
+    _item.button.toolTip = @"心迹快速面板";
     _item.button.target = self;
     _item.button.action = @selector(toggle:);
     _popover = [NSPopover new];
@@ -185,8 +185,8 @@ int book_test_notification(void) {
     [content.view addSubview:rule];
     [self button:@"  随手记" symbol:@"square.and.pencil" tag:3 frame:NSMakeRect(20,60,120,30)];
     [self button:@"  全局搜索" symbol:@"magnifyingglass" tag:4 frame:NSMakeRect(156,60,140,30)];
-    [self button:@"  打开月历" symbol:@"macwindow" tag:5 frame:NSMakeRect(20,16,120,30)];
-    [self button:@"  退出月历" symbol:@"power" tag:6 frame:NSMakeRect(156,16,140,30)];
+    [self button:@"  打开心迹" symbol:@"macwindow" tag:5 frame:NSMakeRect(20,16,120,30)];
+    [self button:@"  退出心迹" symbol:@"power" tag:6 frame:NSMakeRect(156,16,140,30)];
     return self;
 }
 - (void)toggle:(id)sender {

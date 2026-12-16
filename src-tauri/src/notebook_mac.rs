@@ -163,7 +163,7 @@ pub fn book_remind(id: String, seconds: f64) -> Result<(), String> {
     let id = uuid::Uuid::parse_str(&id).map_err(|_| "无效笔记标识")?;
     let key = CString::new(format!("note-{id}")).unwrap();
     if unsafe { book_notification(key.as_ptr(), seconds) } != 0 {
-        return Err("未能安排提醒，请在系统设置中允许月历发送通知".into());
+        return Err("未能安排提醒，请在系统设置中允许心迹发送通知".into());
     }
     Ok(())
 }
@@ -172,7 +172,7 @@ pub fn book_remind(id: String, seconds: f64) -> Result<(), String> {
 pub async fn test_reminder() -> Result<(), String> {
     match tauri::async_runtime::spawn_blocking(|| unsafe { book_test_notification() }).await {
         Ok(0) => Ok(()),
-        Ok(1) => Err("请在系统设置 → 通知中允许月历发送通知".into()),
+        Ok(1) => Err("请在系统设置 → 通知中允许心迹发送通知".into()),
         _ => Err("未确认送达，请检查专注模式和通知设置".into()),
     }
 }

@@ -29,7 +29,7 @@ public func touch(_ source: UnsafeRawPointer?, _ fingerprint: UnsafePointer<UInt
     let context = LAContext()
     defer { context.invalidate() }
     context.localizedFallbackTitle = ""
-    context.localizedReason = source != nil ? "为月历记事本启用 Touch ID" : "解锁月历记事本"
+    context.localizedReason = source != nil ? "为心迹记事本启用 Touch ID" : "解锁心迹记事本"
     guard SecureEnclave.isAvailable,
           context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil),
           context.biometryType == .touchID else { return 1 }

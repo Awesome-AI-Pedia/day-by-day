@@ -169,7 +169,7 @@ impl Vault {
     fn state(&self) -> Result<MutexGuard<'_, Session>> {
         self.session
             .lock()
-            .map_err(|_| anyhow!("记事本状态异常，请重新启动月历"))
+            .map_err(|_| anyhow!("记事本状态异常，请重新启动心迹"))
     }
 
     fn lock(&self) -> Result<u64> {

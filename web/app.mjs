@@ -42,13 +42,13 @@ async function showBook(options = {}) {
   finishEditor();
   view = 'book';
   updateViewControls();
-  $('year').textContent = '月历';
+  $('year').textContent = '心迹';
   $('month').textContent = '记事本';
   try {
     const instance = await notebook();
     if (view === 'book') await instance.show(options);
   } catch (error) {
-    $('book').textContent = '打开记事本失败，请重新打开月历。' + error;
+    $('book').textContent = '打开记事本失败，请重新打开心迹。' + error;
     console.error(error);
   }
 }

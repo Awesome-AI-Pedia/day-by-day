@@ -227,7 +227,7 @@ impl Store {
             tx.query_row("SELECT value FROM settings WHERE name='repo'", [], |r| {
                 r.get(0)
             })?;
-        ensure!(bound.eq_ignore_ascii_case(repo), "此月历已绑定仓库 {bound}");
+        ensure!(bound.eq_ignore_ascii_case(repo), "心迹已绑定仓库 {bound}");
         tx.execute("DELETE FROM settings WHERE name='signed_out'", [])?;
         tx.commit()?;
         Ok(())

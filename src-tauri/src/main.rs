@@ -115,7 +115,7 @@ async fn connect_repo(app: AppHandle, repo: String, token: String) -> Result<(),
             .repo()?
             .is_some_and(|bound| !bound.eq_ignore_ascii_case(&repo))
         {
-            bail!("本机月历已绑定其他仓库，请填写原仓库名称");
+            bail!("这台 Mac 上的心迹已绑定其他仓库，请填写原仓库名称");
         }
         let token = token.trim();
         let remote = Github::new(&repo, token)?;
@@ -213,11 +213,11 @@ fn main() {
         })
         .menu(|app| {
             use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
-            let quit = MenuItemBuilder::with_id("quit-calendar", "退出月历")
+            let quit = MenuItemBuilder::with_id("quit-calendar", "退出心迹")
                 .accelerator("CmdOrCtrl+Q")
                 .build(app)?;
-            let application = SubmenuBuilder::new(app, "月历")
-                .hide_with_text("隐藏月历")
+            let application = SubmenuBuilder::new(app, "心迹")
+                .hide_with_text("隐藏心迹")
                 .separator()
                 .item(&quit)
                 .build()?;
@@ -305,7 +305,7 @@ fn main() {
             finish_close
         ])
         .build(tauri::generate_context!())
-        .expect("月历启动失败")
+        .expect("心迹启动失败")
         .run(|app, event| {
             if app
                 .try_state::<Calendar>()
