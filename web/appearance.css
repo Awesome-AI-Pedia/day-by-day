@@ -84,7 +84,9 @@ body[data-effect="meteor"]:not(.has-background) .page {
 .picture-button:hover:not(:disabled) { background: #e4efdf; }
 #reset-background { font-size: 12px; }
 .sync-preference .setting-row:last-of-type { padding-bottom: 0; }
-#manage-sync, #manual-sync { flex-shrink: 0; }
+.settings-panel .github-account { padding: 12px 14px; margin-bottom: 18px; border-radius: 10px; background: var(--soft); }
+#account-action, #manual-sync { flex-shrink: 0; }
+.sync-preference #sync-title { display: flex; align-items: center; justify-content: space-between; }
 @media (max-height: 650px) {
   .settings-panel { padding: 16px 20px 18px; }
   .settings-panel > header { margin-bottom: 12px; }

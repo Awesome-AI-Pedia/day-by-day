@@ -60,6 +60,13 @@
   <dialog id="preferences" aria-labelledby="preferences-title">
     <div class="panel settings-panel">
       <header><h2 id="preferences-title">设置</h2><button class="dismiss" data-close aria-label="关闭设置" autofocus></button></header>
+      <div class="setting-row github-account">
+        <div class="setting-copy">
+          <strong id="account-state" role="status">GitHub</strong>
+          <small id="sync-repository"></small>
+        </div>
+        <button type="button" id="account-action" class="picture-button" aria-haspopup="dialog" disabled>登录 GitHub</button>
+      </div>
       <section class="setting-section" aria-labelledby="appearance-title">
         <h3 id="appearance-title">外观</h3>
         <div class="setting-row">
@@ -123,11 +130,7 @@
         </div>
       </section>
       <section class="setting-section sync-preference" aria-labelledby="sync-title">
-        <h3 id="sync-title">同步</h3>
-        <div class="setting-row">
-          <div class="setting-copy"><strong>GitHub 私有仓库</strong><small id="sync-repository"></small></div>
-          <button id="manage-sync" class="picture-button" aria-haspopup="dialog">同步设置</button>
-        </div>
+        <h3 id="sync-title">同步<button id="manage-sync" class="link" aria-haspopup="dialog">管理仓库与授权</button></h3>
         <div class="setting-row">
           <label class="setting-copy" for="sync-auto">自动同步<small>仅这台 Mac，关闭后仍可手动更新。</small></label>
           <input id="sync-auto" class="switch" type="checkbox" role="switch" checked>
@@ -209,8 +212,12 @@
         <button id="github-confirm-create" class="github-main" hidden>确认创建私有仓库</button>
       </div>
       <div id="github-exit" hidden>
-        <p>退出后清除这台 Mac 钥匙串里的 GitHub 凭据并暂停同步。仓库绑定、日历和笔记都会保留。需要撤销 GitHub 上的授权时，请前往 GitHub 账户设置。</p>
-        <div class="actions"><button id="github-confirm-exit" class="primary">确认退出</button></div>
+        <p>将从这台 Mac 的钥匙串移除 GitHub 凭据并暂停同步。日历、笔记、未同步的修改和仓库绑定都会保留。</p>
+        <p>其他设备不受影响。重新登录后可继续同步到原仓库。</p>
+        <div class="actions">
+          <button type="button" id="github-cancel-exit" data-close>取消</button>
+          <button type="button" id="github-confirm-exit" class="primary">确认退出</button>
+        </div>
       </div>
       <p id="github-status" role="status" hidden></p>
       <button id="github-back" class="link" hidden>返回同步设置</button>

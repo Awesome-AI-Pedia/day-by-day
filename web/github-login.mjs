@@ -23,12 +23,16 @@ export function githubLogin({invoke,connected,busy}) {
     $('status').hidden = !text;
   }
   function page(name) {
+    const exiting = name === 'exit';
+    document.getElementById('connect-title').textContent = exiting ? '退出 GitHub 登录？' : '同步设置';
+    document.getElementById('account-summary').hidden = exiting;
     for (const step of ['home','setup','code-step','create','repos','exit']) $(step).hidden = step !== name;
     $('manual').hidden = name !== 'home';
     $('manual').open = false;
-    $('back').hidden = name === 'home';
+    $('back').hidden = name === 'home' || exiting;
     error.hidden = true;
     message();
+    if (exiting) $('cancel-exit').focus();
   }
   function home() {
     reset();
@@ -171,12 +175,12 @@ export function githubLogin({invoke,connected,busy}) {
   $('logout').onclick = ()=>page('exit');
   function confirm(button,action,fields,done) {
     $(button).onclick = task(async id=>{
-      $(button).disabled = $('back').disabled = true;
+      $(button).disabled = $('back').disabled = $('cancel-exit').disabled = true;
       message('正在处理…');
       try {
         const result = await call(action,fields());
         if (current(id)) await done(result);
-      } finally { $(button).disabled = $('back').disabled = false; }
+      } finally { $(button).disabled = $('back').disabled = $('cancel-exit').disabled = false; }
     },true);
   }
   confirm('bind','bind',()=>({repo:$('repo').value}),()=>connected());
@@ -187,7 +191,7 @@ export function githubLogin({invoke,connected,busy}) {
     message('已创建 '+preferred+'。请用同步应用登录，并为新仓库授予 Contents 读写权限。');
   });
   dialog.addEventListener('close',()=>{ if (!dialog.open) reset(); });
-  return {open(snapshot) {
+  return {open(snapshot, exit = false) {
     bound = snapshot.repo;
     preferred = bound || '';
     document.getElementById('account-summary').textContent = bound
@@ -195,6 +199,11 @@ export function githubLogin({invoke,connected,busy}) {
       : '首次使用，请先将 Day-by-Day for Mac 安装到专用私有仓库，再登录 GitHub。';
     $('new').hidden = !!bound;
     $('logout').hidden = !bound || !!snapshot.signedOut;
+    if (exit && !$('logout').hidden) {
+      reset();
+      page('exit');
+      return;
+    }
     home();
     const id = session;
     configured = call('config').then(c=>{if(current(id)) config = c || {};}).catch(()=>{});

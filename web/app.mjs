@@ -222,7 +222,7 @@ function maybeAutoSync(startup = false) {
     const last = Math.max(lastSyncAt,schedule.reset);
     if (!schedule.startup && (nowMs() - last >= schedule.minutes * 60000 || last > nowMs())) lastAttemptAt = nowMs();
   }
-  if (!scheduleReady || !schedule.enabled || !snapshot.repo || snapshot.signedOut || syncing || blockedAuth || !navigator.onLine) return;
+  if (!scheduleReady || !schedule.enabled || !snapshot.repo || snapshot.signedOut || syncing || blockedAuth || $('connection').open || !navigator.onLine) return;
   const now = nowMs();
   const last = Math.max(lastSyncAt,lastAttemptAt,schedule.reset);
   const delay = last + schedule.minutes * 60000 - now;
@@ -267,11 +267,15 @@ async function runSync(pullOnly = false) {
 }
 let statusAction = '';
 function updateStatus() {
-  $('manage-sync').disabled = !loaded || syncing;
-  $('sync-repository').textContent = snapshot.repo || (loaded ? '尚未连接' : '正在读取仓库');
+  const linked = snapshot.repo && !snapshot.signedOut;
+  $('account-action').disabled = $('manage-sync').disabled = !loaded || syncing;
+  $('account-action').textContent = linked ? '退出登录' : '登录 GitHub';
+  $('account-state').textContent = !loaded ? 'GitHub' : snapshot.signedOut ? 'GitHub · 已退出登录'
+    : !linked ? 'GitHub · 未登录' : blockedAuth ? 'GitHub · 需要重新授权' : 'GitHub · 已连接';
+  $('sync-repository').textContent = snapshot.repo || (loaded ? '连接私有仓库，在多台 Mac 间同步' : '正在读取仓库');
   const manualSync = $('manual-sync');
   manualSync.disabled = !loaded || !snapshot.repo || syncing || !navigator.onLine;
-  manualSync.textContent = syncing ? '正在同步…' : '手动更新';
+  manualSync.textContent = syncing ? '正在同步…' : snapshot.signedOut ? '重新登录' : '手动更新';
   let scheduleText;
   const frequency = '每 ' + duration(schedule.minutes) + '检查，有修改才同步';
   if (!loaded) scheduleText = '正在读取同步状态';
@@ -701,17 +705,22 @@ function closeFull(returnToCell = true) {
 }
 
 async function connected(signedOut = false) {
+  if (signedOut) {
+    snapshot.signedOut = true;
+    startupPending = false;
+  }
   $('connection').close();
   if ($('preferences').open && !signedOut) $('preferences').close();
   blockedAuth = signedOut;
   confirmedRepo = '';
   lastSyncError = '';
   clearTimeout(syncTimer);
+  if (signedOut) updateStatus();
   if (await refresh() && !signedOut) { scheduleReady = true; void runSync(); }
 }
 const login = githubLogin({invoke, connected, busy: value => { connecting = value; }});
-function openConnection() {
-  if (!loaded) return;
+function openConnection(exit = false) {
+  if (!loaded || syncing || connecting) return;
   finishEditor();
   $('repository').value = snapshot.repo || snapshot.suggestedRepo || '';
   $('repository').readOnly = Boolean(snapshot.repo);
@@ -719,7 +728,7 @@ function openConnection() {
   $('connect-submit').textContent = snapshot.repo ? '更新凭据' : '连接仓库';
   showError($('connect-error'), '');
   $('connection').showModal();
-  login.open(snapshot);
+  login.open(snapshot, exit);
 }
 $('connect-form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -746,7 +755,10 @@ $('connect-form').addEventListener('submit', async event => {
     connecting = false;
   }
 });
-$('connection').addEventListener('close', () => { $('access-token').value = ''; });
+$('connection').addEventListener('close', () => {
+  $('access-token').value = '';
+  if (!connecting) maybeAutoSync();
+});
 
 function showVersions(day) {
   $('local-version').textContent = day.body || '（空白）';
@@ -814,8 +826,10 @@ $('settings').addEventListener('click', () => afterComposition(() => {
   finishEditor();
   updateStatus();
   $('preferences').showModal();
+  $('preferences').scrollTop = 0;
 }));
-$('manage-sync').addEventListener('click', openConnection);
+$('account-action').addEventListener('click', () => openConnection(Boolean(snapshot.repo && !snapshot.signedOut)));
+$('manage-sync').addEventListener('click', () => openConnection());
 $('manual-sync').addEventListener('click', () => {
   if (!loaded || !snapshot.repo || syncing || !navigator.onLine) return;
   if (blockedAuth || snapshot.signedOut) { openConnection(); return; }

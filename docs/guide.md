@@ -60,9 +60,15 @@
 ## 连接 GitHub
 
 1. 打开「心迹」即可开始写。应用将编辑保存到本机 SQLite。
-2. 已经用访问令牌连接的 Mac 可继续使用，无需重新登录。首次设置时，打开「设置 → 同步设置」，点「安装同步应用」，为 [Day-by-Day for Mac](https://github.com/apps/day-by-day-for-mac) 选择专用的私有内容仓库。组织仓库可能需要组织管理员批准。
+2. 已经用访问令牌连接的 Mac 可继续使用，无需重新登录。首次设置时，打开「设置 → 登录 GitHub」，点「安装同步应用」，为 [Day-by-Day for Mac](https://github.com/apps/day-by-day-for-mac) 选择专用的私有内容仓库。组织仓库可能需要组织管理员批准。
 3. 点「使用 GitHub 登录」，在 GitHub 输入心迹显示的一次性代码，核对应用名称并授权。回到心迹，选择仓库，点「连接并同步」。若仓库没有出现，请检查安装范围、Contents 读写权限和个人写权限，再刷新列表。已经绑定的客户端只能重新连接原仓库。
-4. 「退出登录」会清除当前 Mac 的钥匙串凭据，保留本机数据和仓库绑定。可在 [GitHub 账户设置](https://github.com/settings/apps/authorizations) 撤销应用授权。也可展开「使用已有访问令牌」，继续使用限定仓库的 [细粒度访问令牌](https://github.com/settings/personal-access-tokens/new)。
+4. 在「设置 → 管理仓库与授权」中也可展开「使用已有访问令牌」，继续使用限定仓库的 [细粒度访问令牌](https://github.com/settings/personal-access-tokens/new)。
+
+### 退出登录
+
+在「设置」顶部核对仓库名，点「退出登录 → 确认退出」。心迹会清除这台 Mac 钥匙串中的 GitHub 凭据并暂停同步。日历、笔记、未同步的修改和仓库绑定都会保留，其他设备不受影响。
+
+要恢复同步，在同一位置点「登录 GitHub」并重新连接原仓库。要撤销应用授权，请前往 [GitHub 账户设置](https://github.com/settings/apps/authorizations)。
 
 ### 自动同步
 

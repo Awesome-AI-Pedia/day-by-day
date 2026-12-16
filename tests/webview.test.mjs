@@ -1207,10 +1207,37 @@ const githubMock = notebookFixture+`
     if(r.action==='owner')return {owner:'test'};
     if(r.action==='list')return {repos:['test/new','me/calendar']};
     if(r.action==='bind'){fixture.repo=r.repo;signedOut=false}
-    if(r.action==='logout')signedOut=true;
+    if(r.action==='logout'){
+      if(fixture.logoutError) throw Error(fixture.logoutError);
+      signedOut=true;
+    }
     if(r.action==='create')return {repo:'test/new'};
   };
 `;
+
+test('设置顶部可退出 GitHub，取消或钥匙串失败保留登录，退出后可重新登录', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:githubMock+";fixture.repo='me/calendar'"});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_probe') && !q('#account-action').disabled");
+  await evaluate("click('#settings')");
+  assert.deepEqual(await evaluate("[q('#account-action').textContent,q('#sync-repository').textContent,q('#account-action').getBoundingClientRect().bottom<q('#preferences').getBoundingClientRect().bottom]"),['退出登录','me/calendar',true]);
+  await evaluate("click('#account-action')");
+  assert.deepEqual(await evaluate("[q('#connection').open,q('#github-exit').hidden,document.activeElement.id,actions().includes('logout')]"),[true,false,'github-cancel-exit',false]);
+  await evaluate("click('#github-cancel-exit')");
+  assert.deepEqual(await evaluate("[q('#preferences').open,q('#connection').open,actions().includes('logout')]"),[true,false,false]);
+  await evaluate("fixture.logoutError='钥匙串失败';click('#account-action');click('#github-confirm-exit')");
+  await until("!q('#connect-error').hidden && q('#connect-error').textContent.includes('钥匙串失败')");
+  assert.deepEqual(await evaluate("[signedOut,q('#connection').open,q('#github-confirm-exit').disabled]"),[false,true,false]);
+  await evaluate("fixture.logoutError='';fixture.calls.length=0;click('#github-confirm-exit');click('#github-confirm-exit')");
+  await until("q('#account-action').textContent==='登录 GitHub' && !q('#connection').open");
+  await evaluate("clockDate=[2026,7,18,8];window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'))");
+  assert.deepEqual(await evaluate("[actions().filter(a=>a==='logout').length,q('#sync-repository').textContent,fixture.calls.some(c=>c.name==='sync_probe')]"),[2,'me/calendar',false]);
+  await evaluate("click('#account-action');click('#github-signin')");
+  await until("q('#github-repo').value==='me/calendar'");
+  await evaluate("click('#github-bind')");
+  await until("q('#account-action').textContent==='退出登录' && fixture.calls.some(c=>c.name==='sync_probe')");
+});
 
 test('设备登录只接受现有绑定、取消和退出不改变仓库，退出后暂停同步', {skip:!available,timeout:20000},async t=>{
   const {command,evaluate,until,url}=await browser(t);
@@ -1238,7 +1265,9 @@ test('新用户建库单独授权并二次确认，连接仓库时改用同步�
   await command('Page.addScriptToEvaluateOnNewDocument',{source:githubMock+";fixture.repo=''"});
   await command('Page.navigate',{url});
   await until("window.fixture?.calls.some(c=>c.name==='backup_run')");
-  await evaluate("click('#settings');click('#manage-sync');click('#github-new');fill('#github-name','new');click('#github-authorize-create')");
+  await evaluate("click('#settings')");
+  assert.equal(await evaluate("q('#account-action').textContent"),'登录 GitHub');
+  await evaluate("click('#manage-sync');click('#github-new');fill('#github-name','new');click('#github-authorize-create')");
   await until("!q('#github-confirm-create').hidden");
   assert.equal(await evaluate("actions().includes('create')"),false);
   await evaluate("click('#github-confirm-create')");
