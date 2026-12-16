@@ -298,7 +298,7 @@ impl Github {
         self.client.get(format!("{}{suffix}", self.repo_url))
     }
 
-    pub fn validate_private(&self) -> Result<()> {
+    fn check_repository(&self) -> Result<()> {
         let repo: Repository = checked(self.get("").send().context("无法连接 GitHub")?)?.json()?;
         ensure!(
             repo.private && repo.visibility.as_deref().is_none_or(|v| v == "private"),
@@ -308,6 +308,11 @@ impl Github {
             repo.permissions.and_then(|p| p.push) != Some(false),
             GithubFailure::Reconnect("当前账号没有此仓库的写入权限，请重新连接 GitHub")
         );
+        Ok(())
+    }
+
+    pub fn validate_private(&self) -> Result<()> {
+        self.check_repository()?;
         // Metadata access alone cannot distinguish a missing file from a token without Contents.
         checked(
             self.get("/branches?per_page=1")
@@ -493,9 +498,40 @@ impl Github {
         Ok(Some(uploaded.content.sha))
     }
 
-    fn tree(&self, reference: &str) -> Result<Vec<Entry>> {
+    pub fn changes(
+        &self,
+        store: &std::sync::Mutex<crate::store::Store>,
+    ) -> Result<crate::store::Changes> {
+        self.check_repository()?;
+        let mut days = BTreeMap::new();
+        let mut notes = BTreeMap::new();
+        for entry in self.tree("HEAD", true)? {
+            if entry.path == "notes" {
+                ensure!(entry.mode == "040000", "GitHub 的 notes 路径不是目录");
+            }
+            let Some(path) = entry.path.strip_suffix(".md") else {
+                continue;
+            };
+            let regular =
+                matches!(entry.mode.as_str(), "100644" | "100755") && valid_sha(&entry.sha);
+            if let Some(id) = path.strip_prefix("notes/").filter(|id| valid_id(id)) {
+                ensure!(regular, "GitHub 笔记不是有效的普通文件");
+                notes.insert(id.to_owned(), entry.sha);
+            } else {
+                let date = path.replace('/', "-");
+                if valid_date(&date) && date.replace('-', "/") == path {
+                    ensure!(regular, "GitHub 日期文件无效");
+                    days.insert(date, entry.sha);
+                }
+            }
+        }
+        crate::sync::lock(store)?.changes(days, notes)
+    }
+
+    fn tree(&self, reference: &str, recursive: bool) -> Result<Vec<Entry>> {
+        let query = if recursive { "?recursive=1" } else { "" };
         let response = self
-            .get(&format!("/git/trees/{reference}"))
+            .get(&format!("/git/trees/{reference}{query}"))
             .send()
             .context("无法读取 GitHub 目录")?;
         if reference == "HEAD" && response.status() == StatusCode::CONFLICT {
@@ -507,7 +543,7 @@ impl Github {
             }
         }
         let tree: Tree = checked(response)?.json().context("GitHub 目录格式无效")?;
-        ensure!(!tree.truncated, "GitHub 目录不完整，已暂停记事本同步");
+        ensure!(!tree.truncated, "GitHub 目录不完整，已暂停同步");
         Ok(tree.tree)
     }
 }
@@ -516,14 +552,18 @@ impl NoteRemote for Github {
     fn index(&self) -> Result<BTreeMap<String, String>> {
         // 逐层读取 Git 树，绕开 Contents 目录接口的 1000 条上限。
         let mut files = BTreeMap::new();
-        let Some(dir) = self.tree("HEAD")?.into_iter().find(|e| e.path == "notes") else {
+        let Some(dir) = self
+            .tree("HEAD", false)?
+            .into_iter()
+            .find(|e| e.path == "notes")
+        else {
             return Ok(files);
         };
         ensure!(
             dir.mode == "040000" && valid_sha(&dir.sha),
             "GitHub 的 notes 路径不是目录"
         );
-        for entry in self.tree(&dir.sha)? {
+        for entry in self.tree(&dir.sha, false)? {
             let Some(id) = entry.path.strip_suffix(".md").filter(|id| valid_id(id)) else {
                 continue;
             };
@@ -640,6 +680,61 @@ mod tests {
 
     fn private_repo() -> Value {
         json!({"private":true, "permissions":{"push":true}})
+    }
+
+    #[test]
+    fn probe_only_schedules_changed_months_and_notes() -> Result<()> {
+        use crate::store::{Changes, Store};
+        use std::{path::Path, sync::Mutex};
+        let db = Mutex::new(Store::open(Path::new(":memory:"))?);
+        let sha = "ab".repeat(20);
+        let tree = json!({"truncated":false,"tree":[
+            {"path":"notes/vault.md","mode":"100644","sha":sha},
+            {"path":"2028/02/29.md","mode":"100644","sha":sha},
+            {"path":"2027/02/29.md","mode":"100644","sha":sha},
+            {"path":"2027-03-08.md","mode":"100644","sha":sha},
+            {"path":"notes/other.md","mode":"100644","sha":sha}
+        ]});
+        let probe = |tree: Value| -> Result<Changes> {
+            let (gh, log) = fixture(vec![(200, private_repo()), (200, tree)]);
+            let result = gh.changes(&db);
+            let calls = log.join().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(
+                calls[1].line,
+                "GET /repos/me/calendar/git/trees/HEAD?recursive=1 HTTP/1.1"
+            );
+            result
+        };
+        let both = Changes {
+            months: ["2028-02".to_owned()].into(),
+            notebook: true,
+        };
+        assert_eq!(probe(tree.clone())?, both);
+        {
+            let store = db.lock().unwrap();
+            store.observe("2028-02-29", "remote", Some(&sha))?;
+            store.db.execute(
+                "INSERT INTO notebook(id,sha,dirty,data) VALUES('vault',?1,0,'placeholder')",
+                [&sha],
+            )?;
+        }
+        assert_eq!(probe(tree.clone())?, Changes::default());
+        assert_eq!(probe(json!({"truncated":false,"tree":[]}))?, both);
+        {
+            let store = db.lock().unwrap();
+            store.edit("2029-01-01", "", "new")?;
+            store.db.execute("UPDATE notebook SET dirty=1", [])?;
+        }
+        assert_eq!(
+            probe(tree)?,
+            Changes {
+                months: ["2029-01".to_owned()].into(),
+                notebook: true
+            }
+        );
+        assert!(probe(json!({"truncated":true,"tree":[]})).is_err());
+        Ok(())
     }
 
     #[test]

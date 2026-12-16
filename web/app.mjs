@@ -57,7 +57,6 @@ async function schedulePlan(date, text) {
   const before = writes.draft(date) ?? data.days.find(day => day.date === date)?.body ?? '';
   writes.edit(date, before, [before, text].filter(Boolean).join('\n'));
   if (!await writes.settle()) throw Error('保存计划失败，请在月历重试');
-  enqueueSync(date.slice(0, 7));
 }
 
 async function refreshLinks() {
@@ -172,15 +171,15 @@ async function refresh() {
   }
 }
 
-const AUTO_SYNC_INTERVAL_MS = 12 * 60 * 60 * 1000;
-const AUTO_SYNC_CHECK_MS = 15 * 60 * 1000;
+const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 60 * 1000;
 const LAST_SYNC_AT_KEY = 'rili.sync.lastAt';
 let syncing = false;
 let lastSyncError = '';
 let confirmedRepo = '';
 let blockedAuth = false;
 let lastSyncAt = loadLastSyncAt();
-const requestedMonths = new Set();
+let syncTimer;
+let lastAttemptAt = 0;
 function nowMs() {
   return new Date().getTime();
 }
@@ -205,46 +204,49 @@ function formatSyncTime(timestamp) {
   if (dateKey(date) === today) return `今天 ${hh}:${mm}`;
   return `${date.getMonth() + 1}月${date.getDate()}日 ${hh}:${mm}`;
 }
-function isAutoSyncDue() {
-  if (!snapshot.repo || syncing || blockedAuth || !navigator.onLine) return false;
+function maybeAutoSync() {
+  clearTimeout(syncTimer);
+  if (!snapshot.repo || syncing || blockedAuth || !navigator.onLine) return;
   const now = nowMs();
-  return !lastSyncAt || now < lastSyncAt || now - lastSyncAt >= AUTO_SYNC_INTERVAL_MS;
-}
-function maybeAutoSync(key = month) {
-  if (isAutoSyncDue()) enqueueSync(key);
-}
-function enqueueSync(key = month) {
-  if (!snapshot.repo) return;
-  requestedMonths.add(key);
-  if (!syncing && !blockedAuth && navigator.onLine) {
+  const last = Math.max(lastSyncAt, lastAttemptAt);
+  const delay = last + AUTO_SYNC_INTERVAL_MS - now;
+  if (last && now >= last && delay > 0) {
+    syncTimer = setTimeout(maybeAutoSync, delay);
+  } else {
     void runSync();
   }
-  updateStatus();
 }
+
 async function runSync() {
-  if (syncing) return;
+  if (!snapshot.repo || syncing || blockedAuth || !navigator.onLine) return;
   syncing = true;
+  clearTimeout(syncTimer);
+  lastAttemptAt = nowMs();
   updateStatus();
   try {
-    while (requestedMonths.size && navigator.onLine && !blockedAuth) {
-      const [key] = requestedMonths;
-      requestedMonths.delete(key);
-      try {
-        await writes.settle();
-        await invoke('sync_month', {month: key});
-        confirmedRepo = snapshot.repo;
-        lastSyncError = '';
-        saveLastSyncAt(nowMs());
-        await refresh();
-      } catch (error) {
-        lastSyncError = String(error);
-        blockedAuth = /AUTH_REQUIRED|\b401\b|令牌失效/i.test(lastSyncError);
-        break;
-      }
+    if (!await writes.settle() || (book && !await book.settle())) throw Error('本机保存失败，请重试');
+    const changes = await invoke('sync_probe');
+    if (changes.notebook) {
+      const notes = await notebook();
+      if (!await notes.sync()) lastSyncError = notes.issue() || '记事本同步失败';
+      else lastSyncError = '';
+    } else {
+      lastSyncError = '';
+      await book?.checked();
     }
+    for (const key of changes.months) await invoke('sync_month', {month: key});
+    if (!lastSyncError) {
+      confirmedRepo = snapshot.repo;
+      saveLastSyncAt(nowMs());
+    }
+    await refresh();
+  } catch (error) {
+    lastSyncError = String(error);
   } finally {
+    blockedAuth = /AUTH_REQUIRED|\b401\b|令牌失效/i.test(lastSyncError);
     syncing = false;
     updateStatus();
+    maybeAutoSync();
   }
 }
 let statusAction = '';
@@ -256,11 +258,11 @@ function updateStatus() {
   manualSync.textContent = syncing ? '正在同步…' : '手动更新';
   let scheduleText;
   if (!loaded) scheduleText = '正在读取同步状态';
-  else if (!snapshot.repo) scheduleText = '连接仓库后，每 12 小时自动同步一次';
+  else if (!snapshot.repo) scheduleText = '连接仓库后，每 2 小时检查，有修改才同步';
   else if (syncing) scheduleText = '正在与 GitHub 同步…';
   else if (!navigator.onLine) scheduleText = '当前离线，联网后可手动更新';
-  else if (lastSyncAt) scheduleText = `每 12 小时自动同步 · 上次更新 ${formatSyncTime(lastSyncAt)}`;
-  else scheduleText = '每 12 小时自动同步一次，可随时手动更新';
+  else if (lastSyncAt) scheduleText = `每 2 小时检查，有修改才同步 · 上次检查 ${formatSyncTime(lastSyncAt)}`;
+  else scheduleText = '每 2 小时检查，有修改才同步，可随时手动更新';
   $('sync-schedule').textContent = scheduleText;
   showError($('sync-error'), lastSyncError && !syncing ? lastSyncError.replace(/^AUTH_REQUIRED[:：]?\s*/, '') : '');
   let label, action = '', button = '', state = 'neutral';
@@ -528,7 +530,7 @@ function switchMonth(next, turnDirection = 0, turnOpts = {}) {
   updateStatus();
   if (changedMonth || !loaded) {
     void refresh();
-    maybeAutoSync(month);
+    maybeAutoSync();
   }
 }
 function editorBody(state) {
@@ -711,8 +713,7 @@ $('connect-form').addEventListener('submit', async event => {
     lastSyncError = '';
     confirmedRepo = '';
     if (await refresh()) {
-      enqueueSync();
-      void notebook().then(b => b.sync());
+      void runSync();
     }
   } catch (error) {
     showError($('connect-error'), String(error).replaceAll(token, '••••').replace(/^AUTH_REQUIRED[:：]?\s*/, ''));
@@ -796,8 +797,7 @@ $('manual-sync').addEventListener('click', () => {
   if (!loaded || !snapshot.repo || syncing || !navigator.onLine) return;
   if (blockedAuth) { openConnection(); return; }
   lastSyncError = '';
-  void notebook().then(b => b.sync());
-  enqueueSync(month);
+  void runSync();
 });
 $('choose-background').addEventListener('click', () => $('background-image').click());
 function movePeriod(direction, animate = false) {
@@ -862,7 +862,7 @@ $('retry').addEventListener('click', async () => {
   if (statusAction === 'local') { writes.retry(); await writes.settle(); }
   else if (statusAction === 'read') { if (await refresh()) maybeAutoSync(); }
   else if (statusAction === 'auth') afterComposition(openConnection);
-  else if (statusAction === 'sync') enqueueSync();
+  else if (statusAction === 'sync') void runSync();
   else if (statusAction === 'conflict') {
     const date = [...conflictedDates].sort()[0];
     if (date) afterComposition(() => openConflict(date));
@@ -896,13 +896,12 @@ function updateToday() {
 function resume() {
   updateToday();
   if (readError) refresh().then(ok => { if (ok) maybeAutoSync(); });
-  else maybeAutoSync();
+  else { updateStatus(); maybeAutoSync(); }
 }
 window.addEventListener('online', resume);
 window.addEventListener('focus', resume);
 window.addEventListener('offline', updateStatus);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
-setInterval(() => maybeAutoSync(), AUTO_SYNC_CHECK_MS);
 new ResizeObserver(scheduleMeasure).observe($('days'));
 document.fonts.ready.then(scheduleMeasure);
 
@@ -947,6 +946,20 @@ window.addEventListener('keydown', event => {
   event.preventDefault();
   void invoke('book_panel',{id:null}).catch(error => showError($('shortcut-error'),String(error)));
 },true);
+$('test-reminder').onclick = async () => {
+  $('test-reminder').disabled = true;
+  const state = $('reminder-state');
+  state.textContent = '等待系统送达…';
+  try {
+    await invoke('test_reminder');
+    state.textContent = '测试通知已送达通知中心';
+  } catch (error) {
+    state.textContent = String(error);
+  } finally {
+    $('test-reminder').disabled = false;
+  }
+};
+
 async function shortcut() {
   const choice = $('jot-shortcut').value;
   localStorage.setItem('jot-shortcut', choice);
@@ -962,5 +975,4 @@ $('lock-delay').onchange = () => localStorage.setItem('lock-delay', $('lock-dela
 void shortcut();
 void initialize().then(async () => {
   await refreshLinks();
-  if (snapshot.repo && navigator.onLine) void notebook().then(b => b.sync());
 }).catch(console.error);

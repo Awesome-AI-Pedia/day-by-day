@@ -90,7 +90,7 @@ const bootstrap = `(() => {
   window.clockDate = [2026, 7, 16, 12];
   const nativeTimeout = window.setTimeout;
   window.setTimeout = (callback, milliseconds, ...args) => {
-    if (milliseconds > 60000) window.midnight = callback;
+    if (callback.name === 'updateToday') window.midnight = callback;
     return nativeTimeout(callback, milliseconds, ...args);
   };
   window.Date = class extends NativeDate {
@@ -102,7 +102,10 @@ const bootstrap = `(() => {
     core: {invoke: async(name, data = {}) => {
       fixture.calls.push({name, data});
       if (name === 'snapshot') return {days: [...fixture.rows.values()], repo: fixture.repo ?? 'me/calendar', suggestedRepo: 'test/suggested', pending: 0, conflicts: 0};
-      if (name === 'sync_month' && fixture.syncError) throw Error(fixture.syncError);
+      if (name === 'sync_probe') {
+        if (fixture.syncError) throw Error(fixture.syncError);
+        return fixture.changes ?? {months:['2026-08'],notebook:false};
+      }
       if (name === 'connect_repo') fixture.repo = data.repo;
       if (name === 'save_day') {
         if (fixture.failures) throw Error('disk');
@@ -595,7 +598,7 @@ test('卷页和撕页有不同纸面效果，每次翻月只播放一次对应�
   assert.deepEqual(await evaluate("sounds()"),['curl','tear']);
 
   await command('Page.navigate',{url});
-  // Reloading inside the 12-hour sync window reads SQLite without a GitHub request.
+  // Reloading inside the two-hour sync window reads SQLite without a GitHub request.
   await until("window.fixture?.calls.some(c=>c.name==='snapshot') && el('turn-style').value === 'tear'");
   await evaluate("el('settings').click()");
   assert.equal(await evaluate("el('turn-style').value"),'tear');
@@ -913,4 +916,41 @@ test('记事本三栏和卡片、日期关联、搜索、锁定与重新打开',
   await until("!!q('[name=secret]')");
   await evaluate("fill('[name=secret]','examplepass');click('.bk-dialog .primary')");
   await until("q('.bk-title')?.value === '不可见内容'");
+});
+
+test('自动检查间隔两小时，空检查不传正文，离线恢复合并触发，笔记停笔不单独上传', {skip: !available, timeout: 25000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture + `
+    fixture.changes = {months:[],notebook:false};
+    window.syncCalls = () => fixture.calls.filter(c => ['sync_probe','sync_month','notebook_sync'].includes(c.name))
+      .map(c => c.data.month || c.name);
+    window.resumeAt = (h,m) => {
+      clockDate = [2026,7,16,h,m];
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('online'));
+    };
+  `});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c => c.name==='sync_probe') && !q('#manual-sync').disabled");
+  assert.deepEqual(await evaluate("syncCalls()"), ['sync_probe']);
+  await evaluate("click('#view-book')");
+  await until("!!q('.bk-create')");
+  await evaluate("click('.bk-create')");
+  await until("!!q('.bk-title')");
+  await evaluate("fill('.bk-title','本机先存'); riliPrepareClose()");
+  await until("[...fixture.books.values()].some(n => n.data.includes('本机先存'))");
+  await evaluate("fixture.changes={months:['2028-02'],notebook:true}; resumeAt(13,59)");
+  await new Promise(resolve => setTimeout(resolve, 2200));
+  assert.deepEqual(await evaluate("syncCalls()"), ['sync_probe']);
+  await evaluate("resumeAt(14,0)");
+  await until("syncCalls().length===4 && !q('#manual-sync').disabled");
+  assert.deepEqual(await evaluate("syncCalls()"), ['sync_probe','sync_probe','notebook_sync','2028-02']);
+  await evaluate("fixture.changes={months:[],notebook:false}; Object.defineProperty(navigator,'onLine',{configurable:true,value:false}); resumeAt(16,0)");
+  assert.equal(await evaluate('syncCalls().length'),4);
+  await evaluate("delete navigator.onLine; resumeAt(16,1)");
+  await until("syncCalls().length===5 && !q('#manual-sync').disabled");
+  assert.equal(await evaluate('syncCalls().at(-1)'),'sync_probe');
+  await evaluate("click('#view-month'); click('#settings'); click('#manual-sync')");
+  await until("syncCalls().length===6 && !q('#manual-sync').disabled");
+  assert.equal(await evaluate('syncCalls().at(-1)'),'sync_probe');
 });

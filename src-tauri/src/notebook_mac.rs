@@ -14,11 +14,14 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 extern "C" {
     fn book_register(choice: i32, callback: extern "C" fn()) -> i32;
     fn book_save_file(name: *const std::ffi::c_char, bytes: *const u8, size: usize) -> i32;
+    fn book_install_notifications();
+    fn book_test_notification() -> i32;
     fn book_notification(id: *const std::ffi::c_char, seconds: f64) -> i32;
 }
 
 pub fn setup(app: &AppHandle) {
     let _ = APP.set(app.clone());
+    unsafe { book_install_notifications() };
 }
 
 extern "C" fn jot() {
@@ -163,4 +166,13 @@ pub fn book_remind(id: String, seconds: f64) -> Result<(), String> {
         return Err("未能安排提醒，请在系统设置中允许月历发送通知".into());
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn test_reminder() -> Result<(), String> {
+    match tauri::async_runtime::spawn_blocking(|| unsafe { book_test_notification() }).await {
+        Ok(0) => Ok(()),
+        Ok(1) => Err("请在系统设置 → 通知中允许月历发送通知".into()),
+        _ => Err("未确认送达，请检查专注模式和通知设置".into()),
+    }
 }

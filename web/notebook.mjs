@@ -43,7 +43,7 @@ function dropTarget(btn, move) {
 export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,schedulePlan}) {
   let filter = 'all', date = '', query = '', days = [], active, editor, editorTicket = 0;
   let layout = localStorage.getItem('book-layout') === 'cards' ? 'cards' : 'list';
-  let syncTask, syncTimer, lastSync = 0, initialized = false, listTimer, searchTimer, noticeTimer;
+  let syncTask, initialized = false, listTimer, searchTimer, noticeTimer;
   let visibleCount = 100, linkedOnly = false;
   let focusMode = false, collapsed = false, syncIssue = '', loaded = false;
   let createBookEditor;
@@ -85,8 +85,6 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
     if (state === 'dirty') { status.textContent = '正在保存…'; return; }
     status.textContent = repo() ? '已存本机 · 待同步' : '已存本机';
     void refreshLinks().catch(report);
-    clearTimeout(syncTimer);
-    if (repo()) syncTimer = setTimeout(sync,2000);
   }
   async function settle() {
     try { await store.flush(); return true; }
@@ -99,6 +97,10 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
     const incoming = store.notes.get(active?.id);
     if (active && active !== incoming) select(incoming);
     if (initialized) draw();
+  }
+  async function checked() {
+    const pending = await invoke('notebook_pending');
+    if (!syncIssue && repo()) status.textContent = pending ? '已存本机 · 待同步' : '已同步';
   }
   async function sync() {
     if (syncTask) return syncTask;
@@ -113,11 +115,8 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
         await invoke('notebook_sync');
         if (initialized) await reload();
         await refreshLinks();
-        const pending = await invoke('notebook_pending');
         syncIssue = '';
-        lastSync = Date.now();
-        status.textContent = pending ? '已存本机 · 待同步' : '已同步';
-        if (pending) { clearTimeout(syncTimer); syncTimer = setTimeout(sync,2000); }
+        await checked();
         return true;
       } catch (error) {
         syncIssue = String(error);
@@ -636,7 +635,7 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
       }
       if (options.create) add();
       else if (options.search) { select(); search.focus(); search.select(); }
-      if (repo() && Date.now()-lastSync > 30000) void sync();
+      if (repo() && !syncTask && !options.create) await checked();
     } catch (e) { report(e); }
   }
   async function external() {
@@ -654,9 +653,5 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
       else if (query) { resetSearch(); draw(); }
     }
   });
-  window.addEventListener('online',() => { if (repo()) void sync(); });
-  window.addEventListener('focus',() => {
-    if (!root.hidden && Date.now()-lastSync > 30000) void sync();
-  });
-  return {show,settle,sync,external,leave() { void settle(); }};
+  return {show,settle,sync,checked,issue:() => syncIssue,external,leave() { void settle(); }};
 }

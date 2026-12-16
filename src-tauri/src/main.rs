@@ -123,6 +123,21 @@ async fn connect_repo(app: AppHandle, repo: String, token: String) -> Result<(),
 }
 
 #[tauri::command]
+async fn sync_probe(app: AppHandle) -> Result<store::Changes, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<store::Changes> {
+        let state = app.state::<Calendar>();
+        let _serial = lock(&state.network)?;
+        let Some(repo) = lock(&state.store)?.repo()? else {
+            return Ok(store::Changes::default());
+        };
+        Github::new(&repo, &load_token(&repo)?)?.changes(&state.store)
+    })
+    .await
+    .map_err(|_| "同步检查意外中断".to_string())?
+    .map_err(message)
+}
+
+#[tauri::command]
 async fn sync_month(app: AppHandle, month: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
         validate_month(&month)?;
@@ -259,6 +274,7 @@ fn main() {
             notebook_mac::book_browse,
             notebook_mac::book_download,
             notebook_mac::book_remind,
+            notebook_mac::test_reminder,
             notebook_mac::book_panel_open,
             notebook_mac::book_panel,
             notebook_mac::book_close,
@@ -268,6 +284,7 @@ fn main() {
             save_day,
             resolve_day,
             connect_repo,
+            sync_probe,
             sync_month,
             paper_sound::play_paper_sound,
             finish_close

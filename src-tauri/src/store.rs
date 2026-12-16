@@ -70,6 +70,12 @@ impl Day {
     }
 }
 
+#[derive(serde::Serialize, Debug, Default, PartialEq)]
+pub struct Changes {
+    pub months: std::collections::BTreeSet<String>,
+    pub notebook: bool,
+}
+
 pub struct Store {
     pub(crate) db: Connection,
 }
@@ -145,6 +151,43 @@ impl Store {
         let mut query = self.db.prepare_cached(&sql)?;
         let rows = query.query_map([start, end], decode_day)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // Compare only file versions. Never load note bodies or hold SQLite during network I/O.
+    pub fn changes(
+        &self,
+        mut days: std::collections::BTreeMap<String, String>,
+        mut notes: std::collections::BTreeMap<String, String>,
+    ) -> Result<Changes> {
+        let mut changes = Changes::default();
+        let mut query = self
+            .db
+            .prepare(&format!("SELECT date, sha, {PENDING} FROM days"))?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let date: String = row.get(0)?;
+            let sha: Option<String> = row.get(1)?;
+            if days.remove(&date) != sha || row.get::<_, bool>(2)? {
+                validate_date(&date)?;
+                changes.months.insert(date[..7].to_owned());
+            }
+        }
+        changes
+            .months
+            .extend(days.keys().map(|date| date[..7].to_owned()));
+
+        let mut query = self.db.prepare("SELECT id, sha, dirty FROM notebook")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let sha: Option<String> = row.get(1)?;
+            if notes.remove(&id) != sha || row.get::<_, bool>(2)? {
+                changes.notebook = true;
+                break;
+            }
+        }
+        changes.notebook |= !notes.is_empty();
+        Ok(changes)
     }
 
     pub fn counts(&self) -> Result<(usize, usize)> {

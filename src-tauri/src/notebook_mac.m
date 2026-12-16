@@ -40,6 +40,26 @@ int book_save_file(const char *name, const uint8_t *bytes, size_t size) {
     }
 }
 
+@interface RiliNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+@implementation RiliNotificationDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completion {
+    completion(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
+               UNNotificationPresentationOptionSound);
+}
+@end
+
+void book_install_notifications(void) {
+    if (!NSBundle.mainBundle.bundleIdentifier) return;
+    // UNUserNotificationCenter holds its delegate weakly.
+    static RiliNotificationDelegate *delegate;
+    delegate = [RiliNotificationDelegate new];
+    UNUserNotificationCenter.currentNotificationCenter.delegate = delegate;
+}
+
 // Called on a worker thread. Never wait on the Cocoa main queue.
 int book_notification(const char *key, double seconds) {
     @autoreleasepool {
@@ -57,7 +77,7 @@ int book_notification(const char *key, double seconds) {
             if (!granted || error) { dispatch_semaphore_signal(done); return; }
             UNMutableNotificationContent *body = [UNMutableNotificationContent new];
             body.title = @"月历 · 笔记提醒";
-            body.body = @"有一篇笔记到了提醒时间。";
+            body.body = [identifier hasPrefix:@"test-"] ? @"这是一条测试通知。" : @"有一篇笔记到了提醒时间。";
             body.sound = UNNotificationSound.defaultSound;
             NSTimeInterval delay = seconds - NSDate.date.timeIntervalSince1970;
             UNNotificationTrigger *trigger = [UNTimeIntervalNotificationTrigger
@@ -71,5 +91,31 @@ int book_notification(const char *key, double seconds) {
         }];
         if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_SEC))) return 1;
         return result;
+    }
+}
+
+// An accepted request can still be delayed or suppressed by macOS.
+int book_test_notification(void) {
+    @autoreleasepool {
+        NSString *key = [@"test-" stringByAppendingString:NSUUID.UUID.UUIDString];
+        if (book_notification(key.UTF8String, NSDate.date.timeIntervalSince1970 + 2)) return 1;
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        for (int i = 0; i < 10; ++i) {
+            [NSThread sleepForTimeInterval:1.0];
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            __block BOOL delivered = NO;
+            [center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *list) {
+                for (UNNotification *item in list) {
+                    if ([item.request.identifier isEqualToString:key]) {
+                        delivered = YES;
+                        break;
+                    }
+                }
+                dispatch_semaphore_signal(done);
+            }];
+            if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) break;
+            if (delivered) return 0;
+        }
+        return 2;
     }
 }
