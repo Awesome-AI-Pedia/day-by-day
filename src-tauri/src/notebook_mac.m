@@ -3,6 +3,8 @@
 #import <UserNotifications/UserNotifications.h>
 
 static EventHotKeyRef hotkey;
+static EventHotKeyRef searchKey;
+static void (*panelAction)(int);
 static void (*openJot)(void);
 
 static OSStatus handleShortcut(EventHandlerCallRef next, EventRef event, void *context) {
@@ -12,16 +14,24 @@ static OSStatus handleShortcut(EventHandlerCallRef next, EventRef event, void *c
     OSStatus status = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
                                        NULL, sizeof(key), NULL, &key);
     if (status || key.signature != 'Rili') return eventNotHandledErr;
-    openJot();
+    if (key.id == 2 && panelAction) { [NSApp activateIgnoringOtherApps:YES]; panelAction(4); }
+    else if (key.id == 1 && openJot) openJot();
     return noErr;
 }
 
-int book_register(int choice, void (*callback)(void)) {
-    if (!openJot) {
+static int installHandler(void) {
+    static BOOL installed;
+    if (!installed) {
         EventTypeSpec type = {kEventClassKeyboard, kEventHotKeyPressed};
         if (InstallApplicationEventHandler(handleShortcut, 1, &type, NULL, NULL)) return 1;
-        openJot = callback;
+        installed = YES;
     }
+    return 0;
+}
+
+int book_register(int choice, void (*callback)(void)) {
+    if (installHandler()) return 1;
+    openJot = callback;
     if (hotkey) UnregisterEventHotKey(hotkey);
     hotkey = NULL;
     if (!choice) return 0;
@@ -117,5 +127,109 @@ int book_test_notification(void) {
             if (delivered) return 0;
         }
         return 2;
+    }
+}
+
+// The status panel is native, so opening it does not allocate another WebView.
+@interface RiliPanel : NSObject <NSPopoverDelegate>
+@property(strong) NSStatusItem *item;
+@property(strong) NSPopover *popover;
+@property(strong) NSArray<NSButton *> *plans;
+@end
+
+@implementation RiliPanel
+- (NSButton *)button:(NSString *)title symbol:(NSString *)symbol tag:(NSInteger)tag frame:(NSRect)frame {
+    NSButton *button = [NSButton buttonWithTitle:title target:self action:@selector(run:)];
+    button.tag = tag;
+    button.frame = frame;
+    button.bordered = NO;
+    button.alignment = NSTextAlignmentLeft;
+    button.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    if (symbol) {
+        button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+        button.imagePosition = NSImageLeft;
+        button.imageHugsTitle = YES;
+        button.contentTintColor = NSColor.systemTealColor;
+    }
+    [self.popover.contentViewController.view addSubview:button];
+    return button;
+}
+- (instancetype)init {
+    if (!(self = [super init])) return nil;
+    _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    _item.button.image = [NSImage imageWithSystemSymbolName:@"calendar" accessibilityDescription:@"月历快速面板"];
+    _item.button.toolTip = @"月历快速面板";
+    _item.button.target = self;
+    _item.button.action = @selector(toggle:);
+    _popover = [NSPopover new];
+    _popover.behavior = NSPopoverBehaviorTransient;
+    _popover.delegate = self;
+    NSViewController *content = [NSViewController new];
+    content.view = [[NSView alloc] initWithFrame:NSMakeRect(0,0,308,318)];
+    _popover.contentViewController = content;
+    NSMutableArray *plans = [NSMutableArray array];
+    for (NSInteger i = 0; i < 2; ++i) {
+        CGFloat y = 273 - 97*i;
+        NSButton *heading = [self button:i ? @"明天" : @"今天" symbol:nil tag:i+1 frame:NSMakeRect(20,y,265,30)];
+        heading.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
+        NSButton *plan = [self button:@"读取中…" symbol:nil tag:i+1 frame:NSMakeRect(20,y-59,266,58)];
+        plan.font = [NSFont systemFontOfSize:13];
+        plan.cell.wraps = YES;
+        plan.cell.lineBreakMode = NSLineBreakByTruncatingTail;
+        [plans addObject:heading];
+        [plans addObject:plan];
+    }
+    _plans = plans;
+    NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(18,103,272,1)];
+    rule.boxType = NSBoxSeparator;
+    [content.view addSubview:rule];
+    [self button:@"  随手记" symbol:@"square.and.pencil" tag:3 frame:NSMakeRect(20,60,120,30)];
+    [self button:@"  全局搜索" symbol:@"magnifyingglass" tag:4 frame:NSMakeRect(156,60,140,30)];
+    [self button:@"  打开月历" symbol:@"macwindow" tag:5 frame:NSMakeRect(20,16,120,30)];
+    [self button:@"  退出月历" symbol:@"power" tag:6 frame:NSMakeRect(156,16,140,30)];
+    return self;
+}
+- (void)toggle:(id)sender {
+    if (self.popover.shown) { [self.popover performClose:nil]; return; }
+    [self.popover showRelativeToRect:self.item.button.bounds ofView:self.item.button preferredEdge:NSRectEdgeMinY];
+    panelAction(0);
+}
+- (void)run:(NSButton *)sender {
+    [self.popover performClose:nil];
+    if (sender.tag != 6) [NSApp activateIgnoringOtherApps:YES];
+    panelAction((int)sender.tag);
+}
+- (void)popoverDidClose:(NSNotification *)notification {
+    self.plans[1].title = self.plans[3].title = @"读取中…";
+}
+@end
+
+static RiliPanel *panel;
+
+int book_panel_config(int enabled, int shortcut, void (*callback)(int)) {
+    panelAction = callback;
+    if (enabled && !panel) panel = [RiliPanel new];
+    if (!enabled && panel) {
+        [panel.popover performClose:nil];
+        [NSStatusBar.systemStatusBar removeStatusItem:panel.item];
+        panel = nil;
+    }
+    if (searchKey) UnregisterEventHotKey(searchKey);
+    searchKey = NULL;
+    if (!shortcut) return 0;
+    if (installHandler()) return 1;
+    return RegisterEventHotKey(shortcut == 1 ? kVK_ANSI_K : kVK_ANSI_F,
+        optionKey | cmdKey, (EventHotKeyID){'Rili',2}, GetApplicationEventTarget(), 0, &searchKey);
+}
+
+void book_panel_data(const char *today, const char *tomorrow) {
+    if (!panel.popover.shown) return;
+    NSDateFormatter *format = [NSDateFormatter new];
+    format.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+    format.dateFormat = @"M月d日  EEEE";
+    for (int i = 0; i < 2; ++i) {
+        NSDate *date = [NSCalendar.currentCalendar dateByAddingUnit:NSCalendarUnitDay value:i toDate:NSDate.date options:0];
+        panel.plans[i*2].title = [NSString stringWithFormat:@"%@    %@",i ? @"明天" : @"今天",[format stringFromDate:date]];
+        panel.plans[i*2+1].title = [NSString stringWithUTF8String:i ? tomorrow : today];
     }
 }

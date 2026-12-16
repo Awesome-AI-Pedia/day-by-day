@@ -1,6 +1,6 @@
 {
   "name": "rili-desktop",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,8 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.0",
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "pinyin-pro": "3.29.5"
   },
   "dependencies": {
     "@tiptap/core": "3.35.2",

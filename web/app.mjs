@@ -32,7 +32,7 @@ let loadingBook;
 let bookDates = new Map();
 const notebook = () => loadingBook ??= import('./notebook.mjs').then(({createNotebook}) =>
   book = createNotebook($('book'), {invoke, repo: () => snapshot.repo,
-    goToDate: date => activateDay(date), openNote: id => showBook({id}), refreshLinks, schedulePlan}));
+    goToDate: (date,range) => activateDay(date,range), openNote: (id,terms) => showBook({id,terms}), refreshLinks, schedulePlan, onSaved:ensureBackup}));
 
 async function showBook(options = {}) {
 
@@ -108,6 +108,7 @@ const writes = new LocalWrites(
   (date, before, body) => invoke('save_day', {date, before, body}),
   (date, body) => {
     acknowledged.set(date, {number: ++acknowledgement, body});
+    void ensureBackup();
     scheduleRead();
   },
   updateStatus,
@@ -204,42 +205,44 @@ function formatSyncTime(timestamp) {
   if (dateKey(date) === today) return `今天 ${hh}:${mm}`;
   return `${date.getMonth() + 1}月${date.getDate()}日 ${hh}:${mm}`;
 }
-function maybeAutoSync() {
+function maybeAutoSync(startup = false) {
   clearTimeout(syncTimer);
   if (!snapshot.repo || syncing || blockedAuth || !navigator.onLine) return;
   const now = nowMs();
   const last = Math.max(lastSyncAt, lastAttemptAt);
   const delay = last + AUTO_SYNC_INTERVAL_MS - now;
   if (last && now >= last && delay > 0) {
-    syncTimer = setTimeout(maybeAutoSync, delay);
+    if (startup) void runSync(true);
+    else syncTimer = setTimeout(maybeAutoSync, delay);
   } else {
     void runSync();
   }
 }
 
-async function runSync() {
+async function runSync(pullOnly = false) {
   if (!snapshot.repo || syncing || blockedAuth || !navigator.onLine) return;
   syncing = true;
   clearTimeout(syncTimer);
-  lastAttemptAt = nowMs();
+  if (!pullOnly) lastAttemptAt = nowMs();
   updateStatus();
   try {
     if (!await writes.settle() || (book && !await book.settle())) throw Error('本机保存失败，请重试');
-    const changes = await invoke('sync_probe');
+    const changes = await invoke('sync_probe',{pullOnly});
     if (changes.notebook) {
       const notes = await notebook();
-      if (!await notes.sync()) lastSyncError = notes.issue() || '记事本同步失败';
+      if (!await notes.sync(pullOnly)) lastSyncError = notes.issue() || '记事本同步失败';
       else lastSyncError = '';
     } else {
       lastSyncError = '';
       await book?.checked();
     }
-    for (const key of changes.months) await invoke('sync_month', {month: key});
+    for (const key of changes.months) await invoke('sync_month', {month: key,pullOnly});
     if (!lastSyncError) {
       confirmedRepo = snapshot.repo;
-      saveLastSyncAt(nowMs());
+      if (!pullOnly) saveLastSyncAt(nowMs());
     }
     await refresh();
+    if (changes.notebook || changes.months.length) void ensureBackup();
   } catch (error) {
     lastSyncError = String(error);
   } finally {
@@ -804,10 +807,41 @@ function movePeriod(direction, animate = false) {
   if (view === 'year') showYear(String(Number(overviewMonth.slice(0, 4)) + direction).padStart(4, '0'));
   else switchMonth(stepMonth(month, direction), animate ? direction : 0, { playSound: false });
 }
+async function refreshPanel() {
+  const start = dateKey(new Date());
+  const end = stepDay(start,1);
+  try {
+    const snapshot = await invoke('snapshot',{start,end});
+    const plans = day => {
+      const body = writes.draft(day) ?? snapshot.days.find(d => d.date === day)?.body ?? '';
+      const lines = body.split(/\r?\n/).filter(l => l.trim()).map(raw => {
+        const {task,runs} = noteLine(raw);
+        const mark = task ? (/\[x\]/i.test(task) ? '☑' : '☐') : '·';
+        return mark + '  ' + runs.map(r => r.insert).join('').slice(0,38);
+      });
+      return lines.length > 3 ? [...lines.slice(0,2),'还有 '+(lines.length-2)+' 条计划'].join('\n') : lines.join('\n') || '尚无计划，点击添加';
+    };
+    await invoke('panel_data',{today:plans(start),tomorrow:plans(end)});
+  } catch {
+    await invoke('panel_data',{today:'暂时无法读取',tomorrow:'暂时无法读取'});
+  }
+}
+
 function navigate(command, animate = false) {
+  if (command === 'panel-refresh') { void refreshPanel(); return; }
   if (editor?.endingComposition) { queueMicrotask(() => navigate(command, animate)); return; }
+  if (command === 'search-notes' && document.querySelector('.finder[open]')) {
+    const input = document.querySelector('.finder[open] input');
+    input.focus();
+    input.select();
+    return;
+  }
   if (document.querySelector('dialog[open]') || editor?.composing) return;
   if (!animate) pageTurn.cancel();
+  if (command === 'panel-today' || command === 'panel-tomorrow') {
+    activateDay(stepDay(dateKey(new Date()),command === 'panel-today' ? 0 : 1));
+    return;
+  }
   if (command === 'search-notes') {
     finishEditor();
     void notebook().then(instance => {
@@ -882,6 +916,7 @@ function updateToday() {
   const now = dateKey(time);
   if (today !== now) {
     const oldMonth = today.slice(0, 7);
+    void ensureBackup();
     today = now;
     if (view === 'year') {
       if (overviewMonth === oldMonth) overviewMonth = now.slice(0, 7);
@@ -913,6 +948,10 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) resu
 new ResizeObserver(scheduleMeasure).observe($('days'));
 document.fonts.ready.then(scheduleMeasure);
 
+window.riliHide = async () => {
+  await book?.lock();
+  await window.riliPrepareClose();
+};
 window.riliPrepareClose = async () => {
   if (editor?.composing) {
     const input = editor.field;
@@ -932,6 +971,46 @@ window.riliPrepareClose = async () => {
   await appearance.settle();
   return writes.settle();
 };
+let backupDay = '', backupKeys = [], backingUp;
+async function ensureBackup(manual = false) {
+  const date = dateKey(new Date());
+  if (!manual && backupDay === date) return;
+  if (backingUp) {
+    await backingUp;
+    if (!manual && backupDay === date) return;
+  }
+  backingUp = (async () => {
+    try {
+      const keys = await invoke('backup_run',{manual}) || [];
+      backupKeys = keys;
+      if (keys.includes(date)) backupDay = date;
+      $('backup-status').textContent = keys.length ? '最近备份 '+keys[0].replace('-manual',' · 手动')+'，保留 30 天' : '写入第一条记录后自动备份';
+      showError($('backup-error'),'');
+    } catch (error) {
+      showError($('backup-error'),'本机备份失败，'+String(error));
+    }
+  })();
+  await backingUp;
+  backingUp = null;
+}
+$('backup-now').onclick = async () => {
+  $('backup-now').disabled = true;
+  try {
+    if (!await writes.settle() || (book && !await book.settle())) throw Error('请先重试本机保存');
+    await ensureBackup(true);
+  } catch (error) { showError($('backup-error'),String(error)); }
+  finally { $('backup-now').disabled = false; }
+};
+$('backup-restore').onclick = async () => {
+  $('backup-restore').disabled = true;
+  try {
+    await ensureBackup();
+    if (!backupKeys.length) throw Error('还没有可用的本机备份');
+    await (await notebook()).restore(backupKeys);
+  } catch (error) { showError($('backup-error'),String(error)); }
+  finally { $('backup-restore').disabled = false; }
+};
+
 mountMonth();
 updateToday();
 async function initialize() {
@@ -942,12 +1021,21 @@ async function initialize() {
     await window.__TAURI__.event.listen('calendar-changed', scheduleRead);
   }
   catch { /* The initial read also reports a missing desktop connection. */ }
-  if (await refresh()) maybeAutoSync();
+  if (await refresh()) {
+    await ensureBackup();
+    maybeAutoSync(true);
+  }
 }
 // macOS normally dispatches the Carbon hot key. A key event delivered
 // directly to the WebView should open the same singleton instead of typing.
 window.addEventListener('keydown', event => {
   if (!event.altKey || event.ctrlKey || event.shiftKey || event.isComposing || event.repeat) return;
+  const searchKey = {1:'KeyK',2:'KeyF'}[$('search-shortcut').value];
+  if (event.metaKey && searchKey && event.code === searchKey) {
+    event.preventDefault();
+    navigate('search-notes');
+    return;
+  }
   const choice = $('jot-shortcut').value;
   const key = {1:'Space',2:'KeyN',3:'KeyJ'}[choice];
   if (!key || key !== event.code || event.metaKey !== (choice !== '1')) return;
@@ -980,6 +1068,20 @@ $('jot-shortcut').value = localStorage.getItem('jot-shortcut') || '1';
 $('jot-shortcut').onchange = shortcut;
 $('lock-delay').value = localStorage.getItem('lock-delay') || '5';
 $('lock-delay').onchange = () => localStorage.setItem('lock-delay', $('lock-delay').value);
+async function configurePanel() {
+  const enabled = $('menu-panel').checked;
+  const shortcut = Number($('search-shortcut').value);
+  localStorage.setItem('menu-panel',String(enabled));
+  localStorage.setItem('search-shortcut',String(shortcut));
+  try {
+    await invoke('panel_config',{enabled,shortcut});
+    showError($('panel-error'),'');
+  } catch (error) { showError($('panel-error'),String(error)); }
+}
+$('menu-panel').checked = localStorage.getItem('menu-panel') !== 'false';
+$('search-shortcut').value = localStorage.getItem('search-shortcut') || '1';
+$('menu-panel').onchange = $('search-shortcut').onchange = configurePanel;
+void configurePanel();
 void shortcut();
 void initialize().then(async () => {
   await refreshLinks();

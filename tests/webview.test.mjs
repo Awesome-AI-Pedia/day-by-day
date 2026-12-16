@@ -598,7 +598,7 @@ test('卷页和撕页有不同纸面效果，每次翻月只播放一次对应�
   assert.deepEqual(await evaluate("sounds()"),['curl','tear']);
 
   await command('Page.navigate',{url});
-  // Reloading inside the two-hour sync window reads SQLite without a GitHub request.
+  // Reopening does not reset the two-hour upload timer.
   await until("window.fixture?.calls.some(c=>c.name==='snapshot') && el('turn-style').value === 'tear'");
   await evaluate("el('settings').click()");
   assert.equal(await evaluate("el('turn-style').value"),'tear');
@@ -901,21 +901,31 @@ test('记事本三栏和卡片、日期关联、搜索、锁定与重新打开',
   await until("!!day('2026-08-16').querySelector('.linked')");
   await evaluate("click('#view-month');day('2026-08-16').querySelector('.day-notes').click()");
   await until("q('.bk-title')?.value === '春日散步'");
-  await evaluate("click('[title=返回卡片墙]');click('[data-mode=list]');fill('.bk-search input','first line')");
-  await until("!!q('.bk-day')");
-  await evaluate("fill('.bk-search input','');click('[title=私密空间]')");
+  await evaluate("click('[title=返回卡片墙]');click('[data-mode=list]');click('#global-search')");
+  assert.equal(await evaluate("!!q('.bk-search')"),false);
+  await until("!!q('.finder[open]')");
+  await evaluate("fill('.finder input','first line')");
+  await until("q('.finder-row')?.innerText.includes('2026-08-31')");
+  await evaluate("key('Escape')");
+  await until("!q('.finder')");
+  await evaluate("click('[title=私密空间]')");
   await until("!!q('[name=password]')");
   await evaluate("fill('[name=password]','examplepass');fill('[name=repeat]','examplepass');click('.bk-dialog .primary')");
   await until("q('.bk-dialog p')?.innerText.includes('RILI-TEST')");
   await evaluate("click('.bk-dialog .primary')");
   await until("!!q('[title=新建私密笔记]')");
-  await evaluate("click('.bk-create');fill('.bk-title','不可见内容')");
+  await evaluate("click('.bk-create');q('.be-body').focus();type('绝不出现在摘要');fill('.bk-meta input','保密标签')");
+  await until("q('.bk-private')?.innerText === '私密笔记'");
+  assert.equal(await evaluate("q('.bk-private').textContent.includes('绝不出现在摘要') || !!q('.bk-private .bk-excerpt')"),false);
+  await evaluate("fill('.bk-title','不可见内容')");
+  await until("q('.bk-private')?.innerText === '不可见内容'");
   await evaluate("riliPrepareClose()");
   assert.equal(await evaluate("[...fixture.books.values()].some(n=>n.data.includes('不可见内容'))"),false);
   await evaluate("click('#global-search')");
   await until("!!q('.finder[open]')");
   await evaluate("fill('.finder input','不可见内容')");
   await until("q('.finder-row')?.innerText.includes('私密')");
+  assert.equal(await evaluate("!!q('.finder-row small')"),false);
   await evaluate("key('Escape')");
   await until("!q('.finder')");
   await evaluate("click('[title=立即上锁]')");
@@ -930,6 +940,9 @@ test('记事本三栏和卡片、日期关联、搜索、锁定与重新打开',
   await evaluate("click('[title=私密空间]')");
   await until("!!q('[name=secret]')");
   await evaluate("fill('[name=secret]','examplepass');click('.bk-dialog .primary')");
+  await until("q('.bk-private')?.innerText==='不可见内容'");
+  assert.equal(await evaluate("q('#book').textContent.includes('绝不出现在摘要')"),false);
+  await evaluate("click('.bk-private')");
   await until("q('.bk-title')?.value === '不可见内容'");
 });
 
@@ -1031,4 +1044,106 @@ test('全局搜索可查超过百条的旧计划，输入后立即回车打开�
   await evaluate("fill('.finder input','1900-02-01');key('Enter')");
   await until("!!day('1900-02-01')?.querySelector('.inline-editor')");
   assert.ok(await evaluate("day('1900-02-01').innerText.includes('每年体检')"));
+});
+
+test('多关键词、首字母、标签、文件夹与日期筛选，直接定位正文', {skip: !available, timeout:25000}, async t => {
+  const {evaluate,command,until,url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture + `
+    function put(id,meta,body='') {
+      books.set(id,{id,rev:1,data:'<!--rili-note:'+JSON.stringify({id,...meta})+'-->\\n'+body});
+    }
+    put('folder',{title:'工作',kind:'folder'});
+    put('a',{title:'账号备忘',date:'2026-08-01',folder:'folder',tags:'常用'},'湖边有一只白鹭');
+    put('b',{title:'账号清单',tags:'旅行'},'白鹭');
+    fixture.rows.set('2026-08-07',{date:'2026-08-07',body:'参观展览',revision:1});
+  `});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  await evaluate("click('#global-search')");
+  await until("!!q('.finder[open]')");
+  await evaluate("fill('.finder input','zh 白鹭');click('.finder-scopes [title=筛选]')");
+  await until("document.querySelectorAll('.finder-row').length===2");
+  assert.equal(await evaluate("q('.finder-row mark').textContent"),'账号');
+  await evaluate("q('.finder-filters select:last-of-type').value='folder'; q('.finder-filters select:last-of-type').dispatchEvent(new Event('change'))");
+  await until("document.querySelectorAll('.finder-row').length===1");
+  await evaluate("q('.finder-filters select').value='旅行';q('.finder-filters select').dispatchEvent(new Event('change'))");
+  await until("!!q('.finder-empty')");
+  await evaluate("click('[title=清空筛选]');q('.finder-filters input').value='2026-08-01';q('.finder-filters input').dispatchEvent(new Event('change'))");
+  await until("q('.finder-row')?.innerText.includes('账号备忘') && document.querySelectorAll('.finder-row').length===1");
+  await evaluate("click('.finder-row')");
+  await until("q('.bk-title')?.value==='账号备忘'");
+  await until("getSelection().toString()==='白鹭'");
+  await evaluate("click('#global-search')");
+  await until("!!q('.finder[open]')");
+  await evaluate("fill('.finder input','zl');key('Enter')");
+  await until("!!day('2026-08-07')?.querySelector('.inline-editor')");
+  await until("getSelection().toString()==='展览'");
+});
+
+test('直接送到窗口的搜索快捷键遵守改键和关闭设置', {skip: !available, timeout:20000}, async t=>{
+  const {evaluate,command,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='panel_config')");
+  const press = code => evaluate(`window.dispatchEvent(new KeyboardEvent('keydown',{code:'${code}',metaKey:true,altKey:true,cancelable:true}))`);
+  const setKey = value => evaluate(`q('#search-shortcut').value='${value}';q('#search-shortcut').dispatchEvent(new Event('change'))`);
+  assert.equal(await press('KeyK'),false);
+  await until("!!q('.finder[open]')");
+  await evaluate("q('.finder[open]').close()");
+  await setKey(2);
+  assert.equal(await press('KeyK'),true);
+  assert.equal(await press('KeyF'),false);
+  await until("!!q('.finder[open]')");
+  await evaluate("q('.finder[open]').close()");
+  await setKey(0);
+  assert.equal(await press('KeyF'),true);
+  assert.equal(await press('KeyK'),true);
+  assert.equal(await evaluate("!!q('.finder[open]')"),false);
+});
+
+test('启动只下载不提前上传，菜单栏使用今天和明天的计划并支持跨年', {skip: !available, timeout:20000}, async t=>{
+  const {evaluate,command,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture+`
+    clockDate=[2026,11,31,12];
+    localStorage.setItem('rili.sync.lastAt',String(new Date(2026,11,31,11).getTime()));
+    fixture.changes={months:['2027-01'],notebook:true};
+    fixture.rows.set('2026-12-31',{date:'2026-12-31',body:'- [x] 归档',revision:1});
+    fixture.rows.set('2027-01-01',{date:'2027-01-01',body:'去看日出',revision:1});
+    __TAURI__.event.listen=async(name,cb)=>{if(name==='calendar-navigate')fixture.menu=payload=>cb({payload})};
+  `});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month') && !q('#manual-sync').disabled");
+  assert.deepEqual(await evaluate("fixture.calls.filter(c=>['sync_probe','sync_month','notebook_sync'].includes(c.name)).map(c=>c.data.pullOnly)"),[true,true,true]);
+  await evaluate("fixture.menu('panel-refresh')");
+  await until("fixture.calls.some(c=>c.name==='panel_data')");
+  assert.deepEqual(await evaluate("fixture.calls.find(c=>c.name==='panel_data').data"),{today:'☑  归档',tomorrow:'·  去看日出'});
+  await evaluate("fixture.menu('panel-tomorrow')");
+  await until("!!day('2027-01-01')?.querySelector('.inline-editor')");
+  await evaluate("clockDate=[2026,11,31,13];window.dispatchEvent(new Event('focus'))");
+  await until("fixture.calls.filter(c=>c.name==='sync_month').length===2");
+  assert.equal(await evaluate("fixture.calls.filter(c=>c.name==='sync_month').at(-1).data.pullOnly"),false);
+});
+
+test('从本机备份恢复副本时保留原笔记', {skip: !available, timeout:20000}, async t=>{
+  const {evaluate,command,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture+`
+    const previous=__TAURI__.core.invoke;
+    const header='<!--rili-note:{"id":"a","title":"出行"}-->';
+    books.set('a',{id:'a',data:header+'\\n新计划',rev:1});
+    __TAURI__.core.invoke=async(name,args)=>{
+      if(name==='backup_run')return ['2026-08-16'];
+      if(name==='backup_index')return [{id:'a',header,private:false}];
+      if(name==='backup_record')return header+'\\n旧计划';
+      return previous(name,args);
+    }
+  `});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  await evaluate("click('#settings');click('#backup-restore')");
+  await until("!!q('[name=key]')");
+  await evaluate("click('.bk-dialog[open] .primary')");
+  await until("!!q('[name=item]')");
+  await evaluate("click('.bk-dialog[open] .primary')");
+  await until("q('.bk-title')?.value==='出行（恢复副本）'");
+  assert.equal(await evaluate("fixture.books.size===2 && fixture.books.get('a').data.includes('新计划') && q('.be-body').innerText.includes('旧计划')"),true);
 });

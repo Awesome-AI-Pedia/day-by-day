@@ -171,7 +171,7 @@ impl Store {
     fn search_days(&self, query: &str, before: Option<&str>) -> Result<Vec<DayMatch>> {
         // The WebView decodes rich text runs before matching phrases across style boundaries.
         let mut statement = self.db.prepare(
-            "SELECT date,body FROM days WHERE ?1<>'' AND body<>'' AND (?2 IS NULL OR date<?2)
+            "SELECT date,body FROM days WHERE body<>'' AND (?2 IS NULL OR date<?2)
              AND (instr(lower(body),lower(?1))>0 OR instr(date,?1)>0 OR instr(body,'<!--rili:format-v1-->')>0)
              ORDER BY date DESC LIMIT 100",
         )?;
@@ -252,7 +252,7 @@ pub fn notebook_search_days(
 }
 
 #[tauri::command]
-pub async fn notebook_sync(app: AppHandle) -> Result<(), String> {
+pub async fn notebook_sync(app: AppHandle, pull_only: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
         let state = app.state::<Calendar>();
         let _serial = lock(&state.network)?;
@@ -261,7 +261,11 @@ pub async fn notebook_sync(app: AppHandle) -> Result<(), String> {
         };
         let remote = Github::new(&repo, &load_token(&repo)?)?;
         remote.validate_private()?;
-        synchronize(&state.store, &remote)
+        if pull_only {
+            sync_once(&state.store, &remote, true)
+        } else {
+            synchronize(&state.store, &remote)
+        }
     })
     .await
     .map_err(|_| "记事本同步意外中断，本机笔记仍保留".to_string())?
@@ -275,13 +279,13 @@ pub(crate) trait NoteRemote {
 }
 
 fn synchronize(store: &Mutex<Store>, remote: &impl NoteRemote) -> Result<()> {
-    match sync_once(store, remote) {
-        Err(error) if should_refetch_after_write(&error) => sync_once(store, remote),
+    match sync_once(store, remote, false) {
+        Err(error) if should_refetch_after_write(&error) => sync_once(store, remote, false),
         result => result,
     }
 }
 
-fn sync_once(store: &Mutex<Store>, remote: &impl NoteRemote) -> Result<()> {
+fn sync_once(store: &Mutex<Store>, remote: &impl NoteRemote, pull_only: bool) -> Result<()> {
     let mut files = remote.index()?;
     let known = {
         let db = lock(store)?;
@@ -330,6 +334,9 @@ fn sync_once(store: &Mutex<Store>, remote: &impl NoteRemote) -> Result<()> {
         }
     }
 
+    if pull_only {
+        return conflict.map_or(Ok(()), Err);
+    }
     if config.is_none() {
         let local = lock(store)?.config()?;
         if let Some(data) = &local {
@@ -530,6 +537,21 @@ mod tests {
     }
 
     #[test]
+    fn startup_download_never_uploads_new_notes_or_vault() -> Result<()> {
+        let remote = Fake::default();
+        let db = local();
+        let other = "10000000-0000-4000-8000-000000001000";
+        remote.put(other, "remote", None)?;
+        lock(&db)?.save_note(ID, &plain("local"), 0)?;
+        lock(&db)?.save_note("vault", &test_config(), 0)?;
+        sync_once(&db, &remote, true)?;
+        assert_eq!(lock(&db)?.note(other)?.unwrap().data, "remote");
+        assert_eq!(lock(&db)?.pending_notes()?, 2);
+        assert_eq!(remote.writes.get(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn saves_large_notes_offline_and_rejects_stale_edits() -> Result<()> {
         let db = local();
         let data = plain(&"a".repeat(12 * 1024 * 1024));
@@ -693,7 +715,7 @@ mod tests {
         for n in 1..=101 {
             db.edit(&format!("{n:04}-01-01"), "", "ABC %_")?;
         }
-        assert!(db.search_days("", None)?.is_empty());
+        assert_eq!(db.search_days("", None)?.len(), 100);
         assert!(db.search_days("a%", None)?.is_empty());
         let days = db.search_days("abc %_", None)?;
         assert_eq!(days.len(), 100);

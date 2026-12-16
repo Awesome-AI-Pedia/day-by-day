@@ -158,6 +158,7 @@ impl Store {
         &self,
         mut days: std::collections::BTreeMap<String, String>,
         mut notes: std::collections::BTreeMap<String, String>,
+        pull_only: bool,
     ) -> Result<Changes> {
         let mut changes = Changes::default();
         let mut query = self
@@ -167,7 +168,7 @@ impl Store {
         while let Some(row) = rows.next()? {
             let date: String = row.get(0)?;
             let sha: Option<String> = row.get(1)?;
-            if days.remove(&date) != sha || row.get::<_, bool>(2)? {
+            if days.remove(&date) != sha || (!pull_only && row.get::<_, bool>(2)?) {
                 validate_date(&date)?;
                 changes.months.insert(date[..7].to_owned());
             }
@@ -181,7 +182,7 @@ impl Store {
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
             let sha: Option<String> = row.get(1)?;
-            if notes.remove(&id) != sha || row.get::<_, bool>(2)? {
+            if notes.remove(&id) != sha || (!pull_only && row.get::<_, bool>(2)?) {
                 changes.notebook = true;
                 break;
             }

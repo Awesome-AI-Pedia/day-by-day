@@ -44,3 +44,14 @@ await build({
   absWorkingDir:root, bundle:true, format:'esm', minify:true, target:'safari16',
   entryPoints:['web/book-icons-src.mjs'], outfile:'web/book-icons.mjs', legalComments:'inline',
 });
+
+// Keep the pronunciation dictionary out of the application. One byte per Han
+// character is enough for local initial searches, with stable UTF-16 offsets.
+const {pinyin} = await import('pinyin-pro');
+let initials = '';
+for (let code = 0x3400; code <= 0x9fff; code++) {
+  const first = pinyin(String.fromCharCode(code),{pattern:'first',toneType:'none'});
+  initials += /^[a-z]$/.test(first) ? first : ' ';
+}
+const terms = await readFile(new URL('../node_modules/pinyin-pro/LICENSE', import.meta.url),'utf8');
+await writeFile(into('initials.mjs'),'/*' + terms + '*/\nexport default ' + JSON.stringify(initials) + ';\n');

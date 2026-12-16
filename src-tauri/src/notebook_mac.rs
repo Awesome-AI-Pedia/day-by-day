@@ -176,3 +176,63 @@ pub async fn test_reminder() -> Result<(), String> {
         _ => Err("未确认送达，请检查专注模式和通知设置".into()),
     }
 }
+
+static RESIDENT: AtomicBool = AtomicBool::new(false);
+extern "C" {
+    fn book_panel_config(enabled: i32, shortcut: i32, callback: extern "C" fn(i32)) -> i32;
+    fn book_panel_data(today: *const std::ffi::c_char, tomorrow: *const std::ffi::c_char);
+}
+
+pub fn resident() -> bool {
+    RESIDENT.load(Ordering::Acquire)
+}
+
+pub fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = app.show();
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+extern "C" fn panel_action(action: i32) {
+    let Some(app) = APP.get() else {
+        return;
+    };
+    let command = match action {
+        0 => "panel-refresh",
+        1 => "panel-today",
+        2 => "panel-tomorrow",
+        3 => return jot(),
+        4 => "search-notes",
+        5 => return show_main(app),
+        6 => return crate::flush_before_close(app),
+        _ => return,
+    };
+    if action != 0 {
+        show_main(app);
+    }
+    let _ = app.emit_to("main", "calendar-navigate", command);
+}
+
+#[tauri::command]
+pub fn panel_config(enabled: bool, shortcut: i32) -> Result<(), String> {
+    if !(0..=2).contains(&shortcut) {
+        return Err("无效搜索快捷键".into());
+    }
+    RESIDENT.store(enabled, Ordering::Release);
+    if unsafe { book_panel_config(enabled.into(), shortcut, panel_action) } != 0 {
+        return Err("全局搜索快捷键被占用，请换一个组合".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn panel_data(today: String, tomorrow: String) -> Result<(), String> {
+    let text = |s: String| CString::new(s.replace('\0', " ")).map_err(|_| "计划文本无效");
+    let a = text(today)?;
+    let b = text(tomorrow)?;
+    unsafe { book_panel_data(a.as_ptr(), b.as_ptr()) };
+    Ok(())
+}

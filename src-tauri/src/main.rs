@@ -1,3 +1,4 @@
+mod backup;
 mod github;
 mod notebook;
 mod notebook_mac;
@@ -14,7 +15,7 @@ use std::sync::{
     Mutex,
 };
 use store::{Day, Store};
-use sync::{lock, synchronize, validate_month};
+use sync::{lock, validate_month};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
 struct Calendar {
@@ -123,14 +124,14 @@ async fn connect_repo(app: AppHandle, repo: String, token: String) -> Result<(),
 }
 
 #[tauri::command]
-async fn sync_probe(app: AppHandle) -> Result<store::Changes, String> {
+async fn sync_probe(app: AppHandle, pull_only: bool) -> Result<store::Changes, String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<store::Changes> {
         let state = app.state::<Calendar>();
         let _serial = lock(&state.network)?;
         let Some(repo) = lock(&state.store)?.repo()? else {
             return Ok(store::Changes::default());
         };
-        Github::new(&repo, &load_token(&repo)?)?.changes(&state.store)
+        Github::new(&repo, &load_token(&repo)?)?.changes(&state.store, pull_only)
     })
     .await
     .map_err(|_| "同步检查意外中断".to_string())?
@@ -138,7 +139,7 @@ async fn sync_probe(app: AppHandle) -> Result<store::Changes, String> {
 }
 
 #[tauri::command]
-async fn sync_month(app: AppHandle, month: String) -> Result<(), String> {
+async fn sync_month(app: AppHandle, month: String, pull_only: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
         validate_month(&month)?;
         let state = app.state::<Calendar>();
@@ -149,7 +150,7 @@ async fn sync_month(app: AppHandle, month: String) -> Result<(), String> {
         let token = load_token(&repo)?;
         let remote = Github::new(&repo, &token)?;
         remote.validate_private()?;
-        let result = synchronize(&state.store, &remote, &month);
+        let result = sync::exchange(&state.store, &remote, &month, pull_only);
         // Pulls and writes completed before a later error are already durable.
         let _ = app.emit("calendar-changed", ());
         result
@@ -251,11 +252,15 @@ fn main() {
             "quit-calendar" => flush_before_close(app),
             command @ ("view-month" | "view-year" | "view-book" | "new-note" | "search-notes"
             | "prev" | "next") => {
+                notebook_mac::show_main(app);
                 let _ = app.emit_to("main", "calendar-navigate", command);
             }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            backup::backup_run,
+            backup::backup_index,
+            backup::backup_record,
             notebook::notebook_get,
             notebook::notebook_dates,
             notebook::notebook_list,
@@ -279,6 +284,8 @@ fn main() {
             notebook_mac::book_panel,
             notebook_mac::book_close,
             notebook_mac::book_shortcut,
+            notebook_mac::panel_config,
+            notebook_mac::panel_data,
             notebook_mac::book_changed,
             snapshot,
             save_day,
@@ -307,6 +314,11 @@ fn main() {
                     api.prevent_close();
                     if label.starts_with("jot-") {
                         notebook_mac::request_close(app, &label);
+                    } else if notebook_mac::resident() {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.eval("window.riliHide?.()");
+                            let _ = window.hide();
+                        }
                     } else {
                         flush_before_close(app);
                     }
@@ -316,6 +328,7 @@ fn main() {
                     label,
                     ..
                 } if label.starts_with("jot-") => notebook_mac::panel_closed(app),
+                RunEvent::Reopen { .. } => notebook_mac::show_main(app),
                 RunEvent::ExitRequested { api, .. } if app.get_webview_window("main").is_some() => {
                     api.prevent_exit();
                     flush_before_close(app);

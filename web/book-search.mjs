@@ -1,43 +1,60 @@
 import {el, field, action} from './book-ui.mjs';
 import {icon} from './book-icons.mjs';
 import {noteLine} from './note-format.mjs';
+import {dateKey} from './calendar.mjs';
+import initials from './initials.mjs';
 
-export function highlight(node,text,query) {
-  const at = query ? text.toLowerCase().indexOf(query.toLowerCase()) : -1;
-  if (at < 0) node.textContent = text;
-  else node.append(text.slice(0,at),el('mark','',text.slice(at,at+query.length)),text.slice(at+query.length));
+function hit(text,term) {
+  const literal = text.toLowerCase().indexOf(term);
+  if (literal >= 0) return [literal,literal+term.length];
+  if (!/^[a-z]{2,}$/.test(term)) return;
+  const at = text.replace(/[\u3400-\u9fff]/g,c => initials[c.charCodeAt(0)-0x3400]).toLowerCase().indexOf(term);
+  if (at >= 0) return [at,at+term.length];
 }
 
-export async function searchDays(invoke,query,current) {
+export function findHit(text,terms) {
+  for (const term of terms) {
+    const range = hit(text,term);
+    if (range) return range;
+  }
+}
+
+function highlight(node,text,terms,clip = false) {
+  const match = findHit(text,terms);
+  const start = clip ? Math.max(0,(match?.[0] || 0)-14) : 0;
+  const end = clip ? start+120 : text.length;
+  if (start) node.append('…');
+  if (!match) node.append(text.slice(start,end));
+  else node.append(text.slice(start,match[0]),el('mark','',text.slice(...match)),text.slice(match[1],end));
+}
+
+async function searchDays(invoke,terms,date,current) {
   const days = [];
-  const key = query.toLowerCase();
+  // A literal term narrows the SQLite scan. Initials are resolved on decoded text.
+  const query = date || terms.find(t => !/^[a-z]{2,}$/.test(t)) || '';
   let before = null;
   while (current()) {
     const page = await invoke('notebook_search_days',{query,before}) || [];
     if (!current()) break;
     for (const day of page) {
-      const body = day.body.split(/\r?\n/).map(line => {
-        const {task,prefix,runs} = noteLine(line);
-        return (prefix || '') + task + runs.map(r => r.insert).join('');
-      }).join('\n');
-      if (day.date.includes(key) || body.toLowerCase().includes(key)) days.push({date:day.date,body});
+      if (date && date !== day.date) continue;
+      const body = day.body.split(/\r\n?|\n/).map(line =>
+        noteLine(line).runs.map(r => r.insert).join('')).join('\n');
+      if (terms.every(t => day.date.includes(t) || hit(body,t))) {
+        days.push({date:day.date,title:day.date,detail:body,range:findHit(body,terms)});
+      }
     }
-    if (page.length < 100) break;
+    if (page.length < 100 || page.at(-1).date === before) break;
     before = page.at(-1).date;
   }
   return days;
 }
 
-function excerpt(text,key) {
-  const start = Math.max(0,text.toLowerCase().indexOf(key)-14);
-  return (start ? '…' : '') + text.slice(start,start+120);
-}
-
-export function globalSearch({invoke,store,notes,preview,openNote,goToDate,calendarSaved}) {
+export function globalSearch({invoke,store,notes,folders,tagsOf,preview,openNote,goToDate,calendarSaved}) {
   const dialog = el('dialog','bk-dialog finder');
   dialog.setAttribute('aria-label','全局搜索');
   const bar = el('div','finder-bar');
-  const input = field('搜索标题、正文、标签或日历计划','search');
+  const input = field('搜索笔记和计划，支持拼音首字母和多个关键词','search');
   input.spellcheck = false;
   input.setAttribute('role','combobox');
   input.setAttribute('aria-controls','finder-list');
@@ -61,7 +78,34 @@ export function globalSearch({invoke,store,notes,preview,openNote,goToDate,calen
     btn.onclick = () => { scope = value; input.focus(); update(); };
     scopes.append(btn);
   }
-  dialog.append(bar,scopes,list,foot);
+  const filters = el('div','finder-filters');
+  filters.hidden = true;
+  const day = field('日期','date');
+  const tag = el('select'), folder = el('select');
+  tag.setAttribute('aria-label','标签');
+  folder.setAttribute('aria-label','文件夹');
+  const reset = action('RotateCcw','清空筛选',() => {
+    day.value = tag.value = folder.value = '';
+    update();
+  });
+  filters.append(day,tag,folder,reset);
+  for (const control of [day,tag,folder]) control.onchange = update;
+  const toggle = action('Settings2','筛选',() => {
+    filters.hidden = !filters.hidden;
+    toggle.setAttribute('aria-expanded',String(!filters.hidden));
+  },true);
+  toggle.setAttribute('aria-expanded','false');
+  scopes.append(toggle);
+  ready.then(() => {
+    if (!dialog.open) return;
+    tag.add(new Option('全部标签',''));
+    const tags = notes().filter(n => !n.deleted && !n.private).flatMap(tagsOf);
+    for (const name of new Set(tags)) tag.add(new Option(name,name));
+    folder.add(new Option('全部文件夹',''));
+    folder.add(new Option('未分类','inbox'));
+    for (const f of folders()) folder.add(new Option(f.title,f.id));
+  });
+  dialog.append(bar,scopes,filters,list,foot);
   document.body.append(dialog);
   dialog.showModal();
   input.focus();
@@ -76,10 +120,9 @@ export function globalSearch({invoke,store,notes,preview,openNote,goToDate,calen
     row.scrollIntoView({block:'nearest'});
   }
 
-  function render(results,query) {
-    const key = query.toLowerCase();
+  function render(results,terms,filtered) {
     if (!results.length) {
-      list.append(el('p','finder-empty',query ? '没有找到匹配的内容' : '输入关键词，查找笔记和日历计划'));
+      list.append(el('p','finder-empty',filtered ? '没有找到匹配的内容' : '输入关键词，查找笔记和日历计划'));
       return;
     }
     let next = 0;
@@ -95,19 +138,19 @@ export function globalSearch({invoke,store,notes,preview,openNote,goToDate,calen
         row.id = 'finder-hit-' + next;
         const text = el('div');
         const title = el('strong');
-        highlight(title,result.title,query);
+        highlight(title,result.title,terms);
         text.append(title);
         if (result.detail) {
           const snippet = el('small');
-          highlight(snippet,excerpt(result.detail,key),query);
+          highlight(snippet,result.detail,terms,true);
           text.append(snippet);
         }
         row.append(icon(symbol,18),text,el('span','',kind));
         row.onclick = () => {
           if (!dialog.open || (result.private && !store.unlocked)) return;
           dialog.close();
-          if (result.id) openNote(result.id);
-          else goToDate(result.date);
+          if (result.id) openNote(result.id,terms);
+          else goToDate(result.date,result.range);
         };
         list.append(row);
       }
@@ -121,7 +164,11 @@ export function globalSearch({invoke,store,notes,preview,openNote,goToDate,calen
 
   function update() {
     const query = input.value.trim();
-    const key = query.toLowerCase();
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const onlyNotes = scope !== 'day' && (tag.value || folder.value);
+    const filtered = !!(query || day.value || onlyNotes);
+    tag.disabled = folder.disabled = scope === 'day';
+    toggle.classList.toggle('filtered',!!(day.value || onlyNotes));
     const ticket = ++serial;
     const current = () => dialog.open && serial === ticket;
     clearTimeout(timer);
@@ -130,7 +177,7 @@ export function globalSearch({invoke,store,notes,preview,openNote,goToDate,calen
     list.onscroll = null;
     list.replaceChildren();
     input.removeAttribute('aria-activedescendant');
-    for (const btn of scopes.children) btn.setAttribute('aria-pressed',String(btn.dataset.scope === scope));
+    for (const btn of scopes.querySelectorAll('[data-scope]')) btn.setAttribute('aria-pressed',String(btn.dataset.scope === scope));
     state.textContent = '正在查找…';
     timer = setTimeout(async () => {
       try {
@@ -141,22 +188,24 @@ export function globalSearch({invoke,store,notes,preview,openNote,goToDate,calen
           const available = notes().filter(n => !n.deleted && (!n.private || (store.unlocked && query)))
             .sort((a,b) => b.updated-a.updated);
           for (const n of available) {
-            const tag = n.tags.toLowerCase().includes(key);
-            const title = n.title.toLowerCase().includes(key);
-            if (!title && !tag && !preview(n).toLowerCase().includes(key)) continue;
-            results.push({id:n.id,private:n.private,title:n.title || (n.private ? '私密笔记' : preview(n).slice(0,38)) || '无标题笔记',
-              detail:n.private ? '' : query && tag ? n.tags : preview(n)});
-            if (!query && results.length >= 5) break;
+            if (day.value && n.date !== day.value && dateKey(new Date(n.updated)) !== day.value) continue;
+            if (tag.value && !tagsOf(n).includes(tag.value)) continue;
+            if (folder.value && (folder.value === 'inbox' ? n.folder : n.folder !== folder.value)) continue;
+            if (!terms.every(t => hit(n.title,t) || hit(n.tags,t) || hit(preview(n),t))) continue;
+            const title = n.title || (n.private ? '私密笔记' : preview(n).slice(0,38)) || '无标题笔记';
+            const detail = n.private ? '' : findHit(n.tags,terms) ? n.tags : preview(n);
+            results.push({id:n.id,private:n.private,title,detail});
+            if (!filtered && results.length >= 5) break;
           }
         }
-        if (scope !== 'note' && query) {
-          const days = await searchDays(invoke,query,current);
+        if (scope !== 'note' && !onlyNotes && filtered) {
+          const days = await searchDays(invoke,terms,day.value,current);
           if (!current()) return;
-          for (const day of days) results.push({date:day.date,title:day.date,detail:day.body});
+          for (const item of days) results.push(item);
         }
         state.textContent = !saved ? '本机读取或保存失败，结果可能不完整' :
-          query ? results.length + ' 条结果' : results.length ? '最近编辑' : '全局搜索';
-        render(results,query);
+          filtered ? results.length + ' 条结果' : results.length ? '最近编辑' : '全局搜索';
+        render(results,terms,filtered);
         if (openFirst && query && selected >= 0) list.children[selected].click();
       } catch {
         if (current()) state.textContent = '搜索失败，请重新输入关键词';

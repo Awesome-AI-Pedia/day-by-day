@@ -625,6 +625,21 @@ export function createBookEditor(host, {
       host.classList.remove('be-host');
       host.replaceChildren();
     },
+    locate(match) {
+      let range;
+      editor.state.doc.descendants((node,pos) => {
+        if (range || !node.isTextblock) return !range;
+        const text = node.textBetween(0,node.content.size,'',' ');
+        const hit = match(text);
+        if (hit) range = {from:pos+1+hit[0],to:pos+1+hit[1]};
+        return false;
+      });
+      if (!range) return false;
+      editor.commands.setTextSelection(range);
+      editor.view.focus();
+      editor.commands.scrollIntoView();
+      return true;
+    },
     focus:() => editor.commands.focus(),
     getMarkdown:() => current,
     getText:() => editor.getText({blockSeparator:'\n'}),

@@ -501,6 +501,7 @@ impl Github {
     pub fn changes(
         &self,
         store: &std::sync::Mutex<crate::store::Store>,
+        pull_only: bool,
     ) -> Result<crate::store::Changes> {
         self.check_repository()?;
         let mut days = BTreeMap::new();
@@ -525,7 +526,7 @@ impl Github {
                 }
             }
         }
-        crate::sync::lock(store)?.changes(days, notes)
+        crate::sync::lock(store)?.changes(days, notes, pull_only)
     }
 
     fn tree(&self, reference: &str, recursive: bool) -> Result<Vec<Entry>> {
@@ -697,7 +698,7 @@ mod tests {
         ]});
         let probe = |tree: Value| -> Result<Changes> {
             let (gh, log) = fixture(vec![(200, private_repo()), (200, tree)]);
-            let result = gh.changes(&db);
+            let result = gh.changes(&db, false);
             let calls = log.join().unwrap();
             assert_eq!(calls.len(), 2);
             assert_eq!(

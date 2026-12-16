@@ -105,6 +105,14 @@
         <div class="setting-row effect-row"><label for="jot-shortcut">全局随手记</label>
           <select id="jot-shortcut"><option value="1">⌥ 空格</option><option value="2">⌘ ⌥ N</option><option value="3">⌘ ⌥ J</option><option value="0">关闭</option></select>
         </div>
+        <div class="setting-row effect-row"><label for="search-shortcut">全局搜索快捷键</label>
+          <select id="search-shortcut"><option value="1">⌘ ⌥ K</option><option value="2">⌘ ⌥ F</option><option value="0">关闭</option></select>
+        </div>
+        <div class="setting-row">
+          <div class="setting-copy"><label for="menu-panel">菜单栏快速面板</label><small>关闭窗口后保留月历，按 ⌘Q 完全退出。</small></div>
+          <input id="menu-panel" type="checkbox" class="switch" role="switch" checked>
+        </div>
+        <p class="error" id="panel-error" hidden></p>
         <p class="error" id="shortcut-error" hidden></p>
         <div class="setting-row">
           <div class="setting-copy"><strong>笔记提醒</strong><small id="reminder-state" role="status">仅在设置提醒的 Mac 上通知</small></div>
@@ -125,6 +133,18 @@
           <button id="manual-sync" class="picture-button" disabled>手动更新</button>
         </div>
         <p id="sync-error" class="error" role="alert" hidden></p>
+      </section>
+      <section class="setting-section">
+        <h3>本机备份</h3>
+        <div class="setting-row">
+          <div class="setting-copy"><strong>每日自动备份</strong><small id="backup-status">保留最近 30 天，私密笔记保持加密。</small></div>
+          <button class="picture-button" id="backup-now">立即备份</button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-copy"><strong>恢复单条记录</strong><small>恢复为副本，保留当前内容。</small></div>
+          <button class="picture-button" id="backup-restore">选择备份</button>
+        </div>
+        <p id="backup-error" class="error" role="alert" hidden></p>
       </section>
     </div>
   </dialog>

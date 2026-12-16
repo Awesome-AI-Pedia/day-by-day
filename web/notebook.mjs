@@ -2,7 +2,7 @@ import {dateKey} from './calendar.mjs';
 import {icon} from './book-icons.mjs';
 import {el, action, field, ask, choose, saveMarkdown} from './book-ui.mjs';
 import {BookStore, checkpoint, fresh, summary, markdown} from './book-store.mjs';
-import {globalSearch, highlight, searchDays} from './book-search.mjs';
+import {globalSearch, findHit} from './book-search.mjs';
 import {vaultControls} from './book-vault.mjs';
 
 const layouts = [['list','列表','List'],['cards','卡片墙','LayoutGrid']];
@@ -23,7 +23,7 @@ function preview(note) {
   previewCache.set(note,{source:note.body,text});
   return text;
 }
-const label = n => n.title || preview(n).slice(0, 38) || '无标题笔记';
+const label = n => n.title || (n.private ? '私密笔记' : preview(n).slice(0, 38)) || '无标题笔记';
 const stamp = t => new Date(t).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
 const tagsOf = n => n.tags.split(/[\s,#，]+/).filter(Boolean);
 
@@ -36,10 +36,10 @@ function dropTarget(btn, move) {
     move(id);
   };
 }
-export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,schedulePlan}) {
-  let filter = 'all', date = '', query = '', days = [], active, editor, editorTicket = 0;
+export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,schedulePlan,onSaved}) {
+  let filter = 'all', date = '', active, editor, editorTicket = 0;
   let layout = localStorage.getItem('book-layout') === 'cards' ? 'cards' : 'list';
-  let syncTask, initialized = false, listTimer, searchTimer, noticeTimer;
+  let syncTask, initialized = false, listTimer, noticeTimer;
   let visibleCount = 100, linkedOnly = false;
   let focusMode = false, collapsed = false, syncIssue = '', loaded = false;
   let createBookEditor;
@@ -53,7 +53,6 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
   const list = el('div','bk-results');
   const paper = el('article','bk-paper');
   const toolbar = el('div','bk-toolbar');
-  const search = field('搜索笔记与计划','search');
   const status = el('button','bk-sync','本机记事本');
   const notice = el('div','bk-notice');
   notice.setAttribute('role','status');
@@ -80,6 +79,7 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
     if (state === 'error') { status.textContent = '保存失败 · 重试'; report(error); return; }
     if (state === 'dirty') { status.textContent = '正在保存…'; return; }
     status.textContent = repo() ? '已存本机 · 待同步' : '已存本机';
+    onSaved();
     void refreshLinks().catch(report);
   }
   async function settle() {
@@ -98,7 +98,7 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
     const pending = await invoke('notebook_pending');
     if (!syncIssue && repo()) status.textContent = pending ? '已存本机 · 待同步' : '已同步';
   }
-  async function sync() {
+  async function sync(pullOnly = false) {
     if (syncTask) return syncTask;
     if (!repo() || !navigator.onLine) {
       status.textContent = repo() ? '离线 · 已存本机' : '仅存本机';
@@ -108,7 +108,7 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
       try {
         await store.flush();
         status.textContent = '正在同步…';
-        await invoke('notebook_sync');
+        await invoke('notebook_sync',{pullOnly});
         if (initialized) await reload();
         await refreshLinks();
         syncIssue = '';
@@ -143,7 +143,7 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
   function locked() {
     if (active?.private) select();
     if (isVault()) filter = 'all';
-    resetSearch();
+    clearFilters();
     draw();
   }
   async function privacy(n) {
@@ -167,20 +167,18 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
     }
     await settle();
     filter = n.private ? 'vault' : 'all';
-    resetSearch();
+    clearFilters();
     select(n);
     draw();
   }
-  function resetSearch() {
-    query = search.value = date = '';
+  function clearFilters() {
+    date = '';
     visibleCount = 100;
     linkedOnly = false;
-    days = [];
-    clearTimeout(searchTimer);
   }
   function switchFilter(key) {
     filter = key;
-    resetSearch();
+    clearFilters();
     setFocus(false);
     select();
     draw();
@@ -190,7 +188,7 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
     const folder = folders().find(f => f.id === filter)?.id || '';
     const note = fresh({folder,private:isVault(),date,...fields});
     if (!folder && !isVault()) filter = 'all';
-    resetSearch();
+    clearFilters();
     store.edit(note);
     select(note,true);
     draw();
@@ -317,7 +315,6 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
     if (filter === 'trash') return !!n.deleted;
     if (n.deleted || n.private && !isVault()) return false;
     if (date && n.date !== date && (linkedOnly || dateKey(new Date(n.updated)) !== date)) return false;
-    if (query && ![n.title,n.tags,preview(n)].join(' ').toLowerCase().includes(query.toLowerCase())) return false;
     if (filter === 'pinned' || filter === 'favorite') return n[filter];
     if (filter === 'vault') return n.private;
     if (filter === 'inbox') return !n.folder;
@@ -330,18 +327,8 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
   }
   function drawList() {
     const result = filtered();
-    search.placeholder = isVault() ? '搜索私密笔记' : '搜索笔记与计划';
-    search.setAttribute('aria-label',search.placeholder);
     list.replaceChildren();
     if (date) list.append(action('X',date,() => { date=''; draw(); },true));
-    for (const day of days) {
-      const btn = action('CalendarDays',day.date,() => goToDate(day.date),true);
-      btn.classList.add('bk-day');
-      const line = el('small');
-      highlight(line,day.body,query);
-      btn.append(line);
-      list.append(btn);
-    }
     for (const n of result.slice(0,visibleCount)) {
       const card = el('button','bk-card');
       card.dataset.paper = n.paper;
@@ -349,15 +336,13 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
       const head = el('div','bk-card-head');
       if (n.pinned) head.append(icon('Pin',13));
       if (n.private) head.append(icon('LockKeyhole',13));
-      const title = el('strong');
-      highlight(title,label(n),query);
-      head.append(title);
+      head.append(el('strong','',label(n)));
       if (n.favorite) head.append(icon('Star',14));
-      const text = el('div','bk-excerpt');
-      const excerpt = preview(n);
-      const start = Math.max(0,excerpt.toLowerCase().indexOf(query.toLowerCase())-16);
-      highlight(text,excerpt.slice(start,start+180) || '空白笔记',query);
-      card.append(head,text,el('small','',stamp(n.updated) + (n.tags ? '  ·  '+n.tags : '')));
+      card.append(head);
+      if (!n.private) {
+        card.append(el('div','bk-excerpt',preview(n).slice(0,180) || '空白笔记'),
+          el('small','',stamp(n.updated) + (n.tags ? '  ·  '+n.tags : '')));
+      } else card.classList.add('bk-private');
       card.onclick = e => {
         if (e.detail === 2) { setFocus(true); return; }
         if (active !== n) select(n);
@@ -373,14 +358,14 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
     if (visibleCount < result.length) {
       list.append(action('ChevronDown','显示更多笔记',() => { visibleCount += 100; drawList(); },true));
     }
-    if (!result.length && !days.length) list.append(el('p','bk-no',query ? '没有找到相符内容' : '这里还没有笔记'));
+    if (!result.length) list.append(el('p','bk-no','这里还没有笔记'));
     return result;
   }
   function draw() {
     drawSide();
     const result = drawList();
     if (!result.includes(active)) {
-      select(layout === 'list' ? result[0] : undefined);
+      select(layout === 'list' && !result[0]?.private ? result[0] : undefined);
       drawList();
     }
     updateLayout();
@@ -406,22 +391,6 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
     return btn;
   }
   function init() {
-    const finder = el('div','bk-search');
-    finder.append(icon('Search',15),search);
-    search.oninput = () => {
-      query = search.value.trim();
-      visibleCount = 100;
-      if (layout === 'cards') select();
-      if (query && filter !== 'vault') filter = 'all';
-      days = [];
-      draw();
-      clearTimeout(searchTimer);
-      if (query && !isVault()) searchTimer = setTimeout(async () => {
-        const key = query;
-        const matches = await searchDays(invoke,key,() => query === key && !isVault()).catch(() => []);
-        if (query === key && !isVault()) { days = matches; drawList(); }
-      },140);
-    };
     toolbar.append(action('PanelLeft','切换侧栏',() => { collapsed = !collapsed; updateLayout(); }));
     for (const [key,name,symbol] of layouts) {
       const btn = action(symbol,name,() => {
@@ -439,8 +408,11 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
     }),action('Shuffle','随机回顾',() => {
       const matches = filtered();
       if (matches.length) { select(matches[Math.floor(Math.random()*matches.length)]); drawList(); }
-    }),action('Plus','新建笔记',() => add()));
-    center.append(toolbar,finder,list);
+    }));
+    const quickAdd = action('Plus','新建笔记',() => add());
+    quickAdd.classList.add('bk-quick-add');
+    toolbar.append(quickAdd);
+    center.append(toolbar,list);
     initialized = true;
   }
   async function more(n,anchor) {
@@ -473,7 +445,7 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
         return;
       }
       if (key === 'history') {
-        const i = await choose('历史版本',n.history.map((h,i) => [i,stamp(h.at)+'  '+(h.title || summary(h.body).slice(0,25)),'History']));
+        const i = await choose('历史版本',n.history.map((h,i) => [i,stamp(h.at)+'  '+(h.title || (n.private ? '私密笔记' : summary(h.body).slice(0,25))),'History']));
         if (i === null) return;
         const item = n.history[i];
         if (!await ask('恢复这个版本',[],'恢复',summary(item.body).slice(0,600) || item.title)) return;
@@ -530,7 +502,7 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
   function jump(n,title) {
     const other = notes().find(o => o.private === n.private && !o.deleted && o.title === title);
     filter = n.private ? 'vault' : 'all';
-    resetSearch();
+    clearFilters();
     if (other) { select(other); draw(); }
     else add({title});
   }
@@ -544,8 +516,9 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
     if (!n) {
       focusMode = false;
       const empty = el('div','bk-empty');
-      empty.append(icon(isVault() ? 'LockKeyhole' : 'Feather',38),el('h2','',query ? '未找到笔记' : isVault() ? '私密空间' : '写下此刻的想法'));
-      if (filter !== 'trash') empty.append(action('Plus','新建笔记',() => add(),true),action('Layers','从模板新建',template,true));
+      empty.append(icon(isVault() ? 'LockKeyhole' : 'Feather',38),el('h2','',isVault() ? '私密空间' : '写下此刻的想法'));
+      if (isVault() && filtered().length) empty.append(el('p','','选择一篇笔记查看正文'));
+      else if (filter !== 'trash') empty.append(action('Layers','从模板新建',template,true));
       paper.append(empty);
       updateLayout();
       return;
@@ -642,12 +615,21 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
           return;
         }
         filter = note.private ? 'vault' : 'all';
-        resetSearch();
+        clearFilters();
         visibleCount = Math.max(visibleCount,filtered().indexOf(note)+1);
         setFocus(false);
         select(note);
         draw();
         list.querySelector('.bk-card[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+        if (options.terms?.length) {
+          const found = editor?.locate(text => findHit(text,options.terms));
+          if (!found) {
+            for (const input of paper.querySelectorAll('.bk-title,.bk-meta input')) {
+              const range = findHit(input.value,options.terms);
+              if (range) { input.focus(); input.setSelectionRange(...range); break; }
+            }
+          }
+        }
       } else if (options.date) {
         switchFilter('all');
         date = options.date;
@@ -672,11 +654,16 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
     if (e.key === 'Escape') {
       if (focusMode) setFocus(false);
       else if (layout === 'cards' && active) select();
-      else if (query) { resetSearch(); draw(); }
     }
   });
-  function find(calendarSaved) {
-    globalSearch({invoke,store,notes,preview,openNote,goToDate,calendarSaved});
+  async function restore(keys) {
+    const {recover} = await import('./backups.mjs');
+    await store.flush();
+    await store.read();
+    await recover({invoke,store,keys,schedulePlan,goToDate,openNote});
   }
-  return {show,search:find,settle,sync,checked,issue:() => syncIssue,external,leave() { void settle(); }};
+  function find(calendarSaved) {
+    globalSearch({invoke,store,notes,folders,tagsOf,preview,openNote,goToDate,calendarSaved});
+  }
+  return {show,restore,search:find,lock:vault.lock,settle,sync,checked,issue:() => syncIssue,external,leave() { void settle(); }};
 }

@@ -59,7 +59,12 @@ fn pull(store: &Mutex<Store>, remote: &impl Remote, date: &str) -> Result<Day> {
 }
 
 // A remote operation may take seconds. Only hold the database lock for local transactions.
-pub fn synchronize(store: &Mutex<Store>, remote: &impl Remote, month: &str) -> Result<()> {
+pub fn exchange(
+    store: &Mutex<Store>,
+    remote: &impl Remote,
+    month: &str,
+    pull_only: bool,
+) -> Result<()> {
     validate_month(month)?;
     let index = remote.month(month)?;
     let first = format!("{month}-01");
@@ -72,7 +77,7 @@ pub fn synchronize(store: &Mutex<Store>, remote: &impl Remote, month: &str) -> R
     let cached = lock(store)?.sync_candidates(&first, &last)?;
     let mut dates: BTreeSet<_> = index.keys().cloned().collect();
     for day in cached {
-        if day.date.starts_with(month) || day.dirty {
+        if day.date.starts_with(month) || (!pull_only && day.dirty) {
             dates.insert(day.date);
         }
     }
@@ -84,7 +89,9 @@ pub fn synchronize(store: &Mutex<Store>, remote: &impl Remote, month: &str) -> R
             continue;
         }
         let cached = lock(store)?.day(&date)?;
-        if !cached.dirty && cached.conflict.is_none() && cached.sha.as_ref() == index.get(&date) {
+        if (pull_only || (!cached.dirty && cached.conflict.is_none()))
+            && cached.sha.as_ref() == index.get(&date)
+        {
             continue;
         }
         // Writes still use the exact SHA from our base. A concurrent creation or edit
@@ -97,7 +104,13 @@ pub fn synchronize(store: &Mutex<Store>, remote: &impl Remote, month: &str) -> R
         } else {
             pull(store, remote, &date)
         }
-        .and_then(|day| sync_day(store, remote, day));
+        .and_then(|day| {
+            if pull_only {
+                Ok(())
+            } else {
+                sync_day(store, remote, day)
+            }
+        });
         if let Err(error) = result {
             if !remote.file_error(&error) {
                 return Err(error).with_context(|| format!("同步 {date} 时出错"));
@@ -136,6 +149,24 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
     use std::path::Path;
+
+    fn synchronize(store: &Mutex<Store>, remote: &impl Remote, month: &str) -> Result<()> {
+        exchange(store, remote, month, false)
+    }
+
+    #[test]
+    fn startup_download_keeps_local_drafts_offline() -> Result<()> {
+        let db = Mutex::new(Store::open(Path::new(":memory:"))?);
+        let server = TestRemote::default();
+        server.put("2028-04-01", "remote", None)?;
+        lock(&db)?.edit("2028-04-02", "", "unsent")?;
+        lock(&db)?.edit("2027-12-02", "", "other month")?;
+        exchange(&db, &server, "2028-04", true)?;
+        assert_eq!(lock(&db)?.day("2028-04-01")?.body, "remote");
+        assert_eq!(lock(&db)?.counts()?.0, 2);
+        assert_eq!(server.files.borrow().len(), 1);
+        Ok(())
+    }
 
     #[derive(Default)]
     struct TestRemote {
