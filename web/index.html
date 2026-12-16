@@ -129,7 +129,26 @@
           <button id="manage-sync" class="picture-button" aria-haspopup="dialog">同步设置</button>
         </div>
         <div class="setting-row">
-          <div class="setting-copy"><strong>自动同步</strong><small id="sync-schedule"></small></div>
+          <label class="setting-copy" for="sync-auto">自动同步<small>仅这台 Mac，关闭后仍可手动更新。</small></label>
+          <input id="sync-auto" class="switch" type="checkbox" role="switch" checked>
+        </div>
+        <div id="sync-options">
+          <div class="setting-row effect-row">
+            <label for="sync-interval">检查间隔</label><select id="sync-interval"></select>
+          </div>
+          <div class="setting-row effect-row" id="sync-custom" hidden>
+            <label for="sync-minutes">自定义分钟数</label>
+            <input type="number" id="sync-minutes" min="1" step="1" required>
+            <button id="sync-apply" class="picture-button">应用</button>
+          </div>
+          <div class="setting-row">
+            <label class="setting-copy" for="sync-startup">启动时检查远端<small>间隔未到时只下载更新，保留本机草稿。</small></label>
+            <input id="sync-startup" class="switch" type="checkbox" role="switch" checked>
+          </div>
+        </div>
+        <p class="error" id="schedule-error" role="alert" hidden>无法记住同步设置，本次运行仍然生效。</p>
+        <div class="setting-row">
+          <div class="setting-copy"><small id="sync-schedule"></small></div>
           <button id="manual-sync" class="picture-button" disabled>手动更新</button>
         </div>
         <p id="sync-error" class="error" role="alert" hidden></p>
@@ -150,15 +169,61 @@
   </dialog>
 
   <dialog id="connection" aria-labelledby="connect-title">
-    <form id="connect-form" class="panel">
+    <div class="panel">
       <header><h2 id="connect-title">同步设置</h2><button type="button" class="dismiss" data-close aria-label="关闭"></button></header>
-      <p>通过专用的 GitHub 私有仓库，在几台 Mac 之间同步月历。</p>
+      <p id="account-summary"></p>
+      <div id="github-home">
+        <button type="button" id="github-signin" class="github-main">使用 GitHub 登录</button>
+        <div class="github-links">
+          <button type="button" id="github-new" class="link">新建私有仓库</button>
+          <button type="button" id="github-logout" class="link">退出登录</button>
+          <button type="button" id="github-install-home" class="link">安装同步应用 ↗</button>
+        </div>
+      </div>
+      <div id="github-setup" hidden>
+        <p class="field-note" id="github-setup-info"></p>
+        <label for="github-client">GitHub App Client ID</label>
+        <input id="github-client" placeholder="仅填写公开的 Client ID" maxlength="32" autocomplete="off" spellcheck="false">
+        <label for="github-slug">GitHub App 网址简称（可选）</label>
+        <input id="github-slug" placeholder="github.com/apps/ 后面的名称" maxlength="100" spellcheck="false">
+        <div class="actions"><button id="github-register">注册 GitHub App ↗</button><button id="github-save" class="primary">保存到本机</button></div>
+      </div>
+      <div id="github-code-step" hidden>
+        <p>在 GitHub 输入下方一次性代码，核对应用名称后授权。请勿将代码发给他人。</p>
+        <output id="github-code"></output>
+        <div class="github-links"><button class="link" id="github-open">打开 GitHub 授权页</button><small>等待授权…</small></div>
+      </div>
+      <div id="github-repos" hidden>
+        <label for="github-repo">选择专用私有仓库</label>
+        <select id="github-repo"></select>
+        <p class="field-note">仅列出同步应用有权读写的私有仓库。连接后，现有本机内容也会参与同步。</p>
+        <div class="github-links"><button class="link" id="github-install">管理 GitHub 安装权限</button><button class="link" id="github-refresh">刷新列表</button></div>
+        <button type="button" class="github-main" id="github-bind">连接并同步</button>
+      </div>
+      <div id="github-create" hidden>
+        <p>在当前 GitHub 个人账户下新建私有仓库。建库应用需单独获得 Administration 写权限，授权凭据仅用于本次建库，不保存。已有仓库可直接返回登录。</p>
+        <label for="github-name">新仓库名称</label>
+        <input id="github-name" value="day-by-day-content" maxlength="100" spellcheck="false">
+        <div class="github-links"><button class="link" id="github-creator-install">安装建库应用</button><button class="link" id="github-creator-config">设置建库应用</button></div>
+        <button id="github-authorize-create" class="github-main">单独授权建库</button>
+        <button id="github-confirm-create" class="github-main" hidden>确认创建私有仓库</button>
+      </div>
+      <div id="github-exit" hidden>
+        <p>退出后清除这台 Mac 钥匙串里的 GitHub 凭据并暂停同步。仓库绑定、日历和笔记都会保留。需要撤销 GitHub 上的授权时，请前往 GitHub 账户设置。</p>
+        <div class="actions"><button id="github-confirm-exit" class="primary">确认退出</button></div>
+      </div>
+      <p id="github-status" role="status" hidden></p>
+      <button id="github-back" class="link" hidden>返回同步设置</button>
+      <details id="github-manual"><summary>使用已有访问令牌</summary>
+      <form id="connect-form">
       <label for="repository">私有仓库</label><input id="repository" placeholder="用户名/仓库名" autocapitalize="off" spellcheck="false" required>
       <label for="access-token">细粒度访问令牌</label><input id="access-token" type="password" autocomplete="off" spellcheck="false" required>
       <p class="field-note">选择上面的仓库，授予 Contents 读写权限。令牌保存在本机钥匙串。</p>
-      <p class="error" id="connect-error" role="alert" hidden></p>
+
       <div class="actions"><button type="button" data-close>取消</button><button type="submit" id="connect-submit" class="primary">连接仓库</button></div>
-    </form>
+      </form></details>
+      <p class="error" id="connect-error" role="alert" hidden></p>
+    </div>
   </dialog>
 
   <dialog id="full" class="full" aria-labelledby="full-title">

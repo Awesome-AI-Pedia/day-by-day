@@ -33,6 +33,8 @@ struct Snapshot {
     suggested_repo: Option<&'static str>,
     pending: usize,
     conflicts: usize,
+    #[serde(rename = "signedOut")]
+    signed_out: bool,
 }
 
 fn message(error: anyhow::Error) -> String {
@@ -61,6 +63,11 @@ fn snapshot(
             conflicts,
             days,
             repo: db.repo()?,
+            signed_out: db.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE name='signed_out')",
+                [],
+                |r| r.get(0),
+            )?,
             suggested_repo: option_env!("RILI_DEFAULT_REPO"),
         })
     })()
@@ -291,6 +298,7 @@ fn main() {
             save_day,
             resolve_day,
             connect_repo,
+            github::login::github_account,
             sync_probe,
             sync_month,
             paper_sound::play_paper_sound,

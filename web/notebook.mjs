@@ -60,7 +60,7 @@ export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,
   root.append(side,center,paper,notice);
   const vault = vaultControls({store,invoke,report,onLock:locked,beforeCreate:async () => {
     if (repo()) {
-      if (!navigator.onLine || !await sync()) throw Error('首次创建前，请先联网同步，确认其他 Mac 上是否已有私密空间');
+      if (!navigator.onLine || !await sync(true)) throw Error('首次创建前，请先联网同步，确认其他 Mac 上是否已有私密空间');
     }
   }});
   function report(error) {

@@ -14,6 +14,8 @@ use std::{collections::BTreeMap, fmt, io::Read, time::Duration};
 
 use crate::notebook::{valid_id, NoteRemote, MAX_NOTE_BYTES};
 
+pub mod login;
+
 const KEYCHAIN_SERVICE: &str = "app.rili.calendar.github";
 const KEYCHAIN_ACCOUNT: &str = "current-repository";
 
@@ -124,15 +126,21 @@ fn day_path(date: &str) -> Result<String> {
 struct Credential {
     repo: String,
     token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oauth: Option<login::OAuth>,
 }
 
 pub fn save_token(repo: &str, token: &str) -> Result<()> {
     validate_repo(repo)?;
     validate_token(token)?;
-    let bytes = serde_json::to_vec(&Credential {
+    save_credential(&Credential {
         repo: repo.to_lowercase(),
         token: token.to_owned(),
-    })?;
+        oauth: None,
+    })
+}
+fn save_credential(credential: &Credential) -> Result<()> {
+    let bytes = serde_json::to_vec(credential)?;
     set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, &bytes)
         .context("无法将 GitHub 凭据存入本机钥匙串")
 }
@@ -145,7 +153,7 @@ fn credential_token(repo: &str, bytes: &[u8]) -> Result<String> {
         GithubFailure::Reconnect("钥匙串中没有此仓库的凭据，请重新连接 GitHub")
     );
     validate_token(&stored.token)?;
-    Ok(stored.token)
+    login::refresh_if_needed(stored, "https://github.com/login", save_credential)
 }
 
 pub fn load_token(repo: &str) -> Result<String> {
@@ -622,13 +630,13 @@ mod tests {
 
     const DAY: &str = "2024-02-29";
 
-    struct Request {
-        line: String,
-        auth: String,
-        body: Value,
+    pub(super) struct Request {
+        pub(super) line: String,
+        pub(super) auth: String,
+        pub(super) body: Value,
     }
 
-    fn fixture(responses: Vec<(u16, Value)>) -> (Github, JoinHandle<Vec<Request>>) {
+    pub(super) fn fixture(responses: Vec<(u16, Value)>) -> (Github, JoinHandle<Vec<Request>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut github = Github::new("me/calendar", "fixture-only").unwrap();
         github.repo_url = format!(
@@ -662,7 +670,8 @@ mod tests {
                 let body = if bytes.is_empty() {
                     Value::Null
                 } else {
-                    serde_json::from_slice(&bytes).unwrap()
+                    serde_json::from_slice(&bytes)
+                        .unwrap_or_else(|_| Value::String(String::from_utf8(bytes).unwrap()))
                 };
                 requests.push(Request {
                     line: line.trim().to_owned(),

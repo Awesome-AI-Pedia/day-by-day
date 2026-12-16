@@ -228,6 +228,7 @@ impl Store {
                 r.get(0)
             })?;
         ensure!(bound.eq_ignore_ascii_case(repo), "此月历已绑定仓库 {bound}");
+        tx.execute("DELETE FROM settings WHERE name='signed_out'", [])?;
         tx.commit()?;
         Ok(())
     }

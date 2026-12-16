@@ -56,8 +56,21 @@
 ## 使用
 
 1. 打开「月历」即可开始写。应用将编辑保存到本机 SQLite。
-2. 需要跨 Mac 使用时，打开「设置 → 同步设置」，填入自己的 GitHub 私有仓库与细粒度个人访问令牌。在创建令牌时选中该仓库，并授予 Contents 读写权限。令牌保存在此 Mac 的钥匙串中。[GitHub 令牌设置](https://github.com/settings/personal-access-tokens/new)
-3. 首次连接时立即检查。每次联网启动会检查远端，距离上次双向同步不足 2 小时时只拉取变更。应用运行时每 2 小时核对一次本机和远端的文件版本，有变化才传输相应的计划或笔记。检查覆盖所有月份。到期时若离线或已退出，下次联网或打开应用时补查。换机前可在原 Mac 的设置里点「手动更新」，完成后在另一台 Mac 上也点一次，无需等到下次自动检查。
+2. 已经用访问令牌连接的 Mac 可继续使用，无需重新登录。首次设置时，打开「设置 → 同步设置」，点「安装同步应用」，为 [Day-by-Day for Mac](https://github.com/apps/day-by-day-for-mac) 选择专用的私有内容仓库。组织仓库可能需要组织管理员批准。
+3. 点「使用 GitHub 登录」，在 GitHub 输入月历显示的一次性代码，核对应用名称并授权。回到月历，选择仓库，点「连接并同步」。若仓库没有出现，请检查安装范围、Contents 读写权限和个人写权限，再刷新列表。已经绑定的客户端只能重新连接原仓库。
+4. 「退出登录」会清除当前 Mac 的钥匙串凭据，保留本机数据和仓库绑定。可在 [GitHub 账户设置](https://github.com/settings/apps/authorizations) 撤销应用授权。也可展开「使用已有访问令牌」，继续使用限定仓库的 [细粒度访问令牌](https://github.com/settings/personal-access-tokens/new)。
+
+### 自动同步
+
+默认每 2 小时检查所有月份和笔记，仅传输变化项。在「设置 → 同步」可选择 5、15、30 分钟或 1、2、6、12、24 小时，也可填入自定义整数分钟数并点「应用」。间隔和开关分别保存在每台 Mac 上。更改间隔或重新开启会从当前时间计时。
+
+默认启动时检查远端。间隔尚未到期时只拉取更新，保留未上传的本机修改。关闭启动检查后，若已错过上次到期时间，会等一个新间隔再检查。运行中到期时若离线，恢复联网后补查。关闭自动同步会一并暂停启动检查，仍会即时保存到本机。需要马上换机时，在原 Mac 点「手动更新」，再到另一台 Mac 更新一次。
+
+### GitHub App 配置
+
+内置同步应用只使用 Contents 读写和 Metadata 只读权限。按 [GitHub 设备授权流程](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token) 登录后，月历会将凭据保存到 macOS 钥匙串，在同步时[自动刷新](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)。客户端无需保存 GitHub App 私钥或 Client Secret。授权被撤销或刷新凭据过期时需重新登录。
+
+尚未绑定的客户端可选「新建私有仓库」。[个人账户建库接口](https://docs.github.com/en/rest/repos/repos#create-a-repository-for-the-authenticated-user) 需要 Administration 写权限，因此建库入口使用单独注册的 GitHub App。建库应用需启用 Device Flow 并完成安装。可在「设置建库应用」中填写该应用公开的 Client ID 和网址简称，也可在构建时设置 `RILI_CREATE_CLIENT_ID`、`RILI_CREATE_APP_SLUG`。建库操作在显示账户和仓库名后再次确认，建库凭据只保留在本次操作的内存中。建库后请将同步应用安装到新仓库，再通过同步应用登录。没有建库应用时，也可自行在 GitHub 创建私有仓库后连接。
 
 内容仓库按公历日期保存 UTF-8 Markdown，如 `2026/12/10.md`。断网时可继续写，联网后自动补传。两台设备改到同一天的同一行时，点「查看冲突」选用或合并两份文字。仓库等待授权、令牌过期或网络异常时，本机草稿保留。
 
@@ -97,4 +110,4 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 npm run build -- --target universal-apple-darwin
 ```
 
-产物在 `src-tauri/target/universal-apple-darwin/release/bundle/macos/月历.app`。如需预填首次连接的仓库名，可在构建时设置 `RILI_DEFAULT_REPO=owner/private-repository`。授权凭据由每台 Mac 的用户在应用里填写。
+产物在 `src-tauri/target/universal-apple-darwin/release/bundle/macos/月历.app`。如需预填首次连接的仓库名，可在构建时设置 `RILI_DEFAULT_REPO=owner/private-repository`。每台 Mac 独立登录。

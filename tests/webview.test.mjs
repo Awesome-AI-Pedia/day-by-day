@@ -1147,3 +1147,104 @@ test('从本机备份恢复副本时保留原笔记', {skip: !available, timeout
   await until("q('.bk-title')?.value==='出行（恢复副本）'");
   assert.equal(await evaluate("fixture.books.size===2 && fixture.books.get('a').data.includes('新计划') && q('.be-body').innerText.includes('旧计划')"),true);
 });
+
+test('暂停自动同步与重启、调整间隔、关闭启动检查、离线补查和手动同步', {skip:!available,timeout:30000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture+`
+    fixture.changes={months:[],notebook:false};
+    window.probes=()=>fixture.calls.filter(c=>c.name==='sync_probe').map(c=>c.data.pullOnly);
+    window.at=(h,m)=>{clockDate=[2026,7,16,h,m];window.dispatchEvent(new Event('focus'))};
+    window.change=(id,value)=>{const el=q(id);el.value=value;el.dispatchEvent(new Event('change'))};
+    if(sessionStorage.getItem('restart')) clockDate=JSON.parse(sessionStorage.getItem('restart'));
+  `});
+  const restart = async (h,m)=>{
+    await evaluate(`sessionStorage.setItem('restart',JSON.stringify([2026,7,16,${h},${m}]))`);
+    await command('Page.reload');
+    await until("window.fixture?.calls.some(c=>c.name==='backup_run') && !q('#manual-sync').disabled");
+  };
+  await command('Page.navigate',{url});
+  await until("window.probes?.().length===1 && !q('#manual-sync').disabled");
+  assert.equal(await evaluate("q('#sync-interval').value"),'120');
+  assert.deepEqual(await evaluate("[...q('#sync-interval').options].map(o=>o.value)"),['5','15','30','60','120','360','720','1440','custom']);
+  await evaluate("click('#settings');click('#sync-auto');at(15,30)");
+  assert.deepEqual(await evaluate("probes()"),[false]);
+  await restart(16,0);
+  assert.equal(await evaluate("q('#sync-auto').checked"),false);
+  assert.deepEqual(await evaluate('probes()'),[]);
+  await evaluate("click('#settings');click('#manual-sync')");
+  await until("probes().length===1 && !q('#manual-sync').disabled");
+  await evaluate("at(16,30);click('#sync-auto');change('#sync-interval','15');at(16,44)");
+  assert.deepEqual(await evaluate('probes()'),[false]);
+  await evaluate('at(16,45)');
+  await until("probes().length===2 && !q('#manual-sync').disabled");
+  await evaluate("at(16,46);change('#sync-interval','custom');fill('#sync-minutes','0');click('#sync-apply')");
+  assert.equal(await evaluate("q('#sync-minutes').validity.valid"),false);
+  await evaluate("fill('#sync-minutes','7');click('#sync-apply');click('#sync-startup')");
+  await restart(16,52);
+  assert.deepEqual(await evaluate("[q('#sync-minutes').value,q('#sync-startup').checked,probes()]"),['7',false,[]]);
+  await evaluate("Object.defineProperty(navigator,'onLine',{configurable:true,value:false});at(16,53)");
+  assert.deepEqual(await evaluate('probes()'),[]);
+  await evaluate("delete navigator.onLine; window.dispatchEvent(new Event('online'));at(16,54)");
+  await until("probes().length===1 && !q('#manual-sync').disabled");
+  await evaluate("click('#settings');click('#sync-startup')");
+  await restart(16,55);
+  await until('probes().length===1');
+  assert.deepEqual(await evaluate("probes()"),[true]);
+});
+
+const githubMock = notebookFixture+`
+  const nativeCall=__TAURI__.core.invoke;
+  window.requests=[];
+  window.actions=()=>requests.map(r=>r.action);
+  window.signedOut=false;
+  __TAURI__.core.invoke=async(name,args)=>{
+    if(name==='snapshot')return {...await nativeCall(name,args),signedOut};
+    if(name!=='github_account')return nativeCall(name,args);
+    const r=args.request; requests.push(r);
+    if(r.action==='config')return {client:'Iv1.TestSync',creator:'Iv1.TestCreate'};
+    if(r.action==='start')return {code:'TEST-CODE',wait:.08};
+    if(r.action==='poll')return {ready:true};
+    if(r.action==='owner')return {owner:'test'};
+    if(r.action==='list')return {repos:['test/new','me/calendar']};
+    if(r.action==='bind'){fixture.repo=r.repo;signedOut=false}
+    if(r.action==='logout')signedOut=true;
+    if(r.action==='create')return {repo:'test/new'};
+  };
+`;
+
+test('设备登录只接受现有绑定、取消和退出不改变仓库，退出后暂停同步', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:githubMock});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_probe') && !q('#manage-sync').disabled");
+  await evaluate("click('#settings');click('#manage-sync');click('#github-signin')");
+  await until("actions().includes('open_device')");
+  assert.equal(await evaluate("q('#github-new').hidden"),true);
+  await evaluate("click('#github-back')");
+  await until("actions().includes('cancel')");
+  assert.equal(await evaluate("q('#github-code').textContent"),'');
+  await evaluate("click('#github-signin')");
+  await until("q('#github-repo').value==='me/calendar'");
+  assert.equal(await evaluate("q('#github-repo').options.length"),1);
+  await evaluate("click('#github-bind')");
+  await until("actions().includes('bind') && !q('#connection').open && !q('#manual-sync').disabled");
+  await evaluate("click('#settings');click('#manage-sync');click('#github-logout');click('#github-confirm-exit')");
+  await until("q('#sync-schedule').textContent.includes('退出登录')");
+  await evaluate("fixture.calls.length=0;clockDate=[2026,7,18,8];window.dispatchEvent(new Event('focus'));click('#manual-sync')");
+  assert.deepEqual(await evaluate("[q('#connection').open,fixture.repo,fixture.calls.filter(c=>c.name==='sync_probe').length]"),[true,'me/calendar',0]);
+});
+test('新用户建库单独授权并二次确认，连接仓库时改用同步应用', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:githubMock+";fixture.repo=''"});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='backup_run')");
+  await evaluate("click('#settings');click('#manage-sync');click('#github-new');fill('#github-name','new');click('#github-authorize-create')");
+  await until("!q('#github-confirm-create').hidden");
+  assert.equal(await evaluate("actions().includes('create')"),false);
+  await evaluate("click('#github-confirm-create')");
+  await until("q('#github-status').textContent.includes('test/new')");
+  assert.equal(await evaluate("actions().includes('bind')"),false);
+  await evaluate("click('#github-signin')");
+  await until("q('#github-repo').value==='test/new'");
+  assert.deepEqual(await evaluate("requests.filter(r=>r.action==='start').map(r=>[r.client,r.create])"),[['Iv1.TestCreate',true],['Iv1.TestSync',false]]);
+});

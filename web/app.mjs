@@ -1,3 +1,5 @@
+import {githubLogin} from './github-login.mjs';
+import {syncSettings,duration} from './sync-settings.mjs';
 import {metadata} from './book-store.mjs';
 import {holidayFor, hasHolidayYear} from './holidays.mjs';
 import {setCalendarSeason} from './seasons.mjs';
@@ -172,7 +174,13 @@ async function refresh() {
   }
 }
 
-const AUTO_SYNC_INTERVAL_MS = 2 * 60 * 60 * 1000;
+const schedule = syncSettings(nowMs, () => {
+  startupPending = false;
+  updateStatus();
+  maybeAutoSync();
+});
+let startupPending = false;
+let scheduleReady = false;
 const LAST_SYNC_AT_KEY = 'rili.sync.lastAt';
 let syncing = false;
 let lastSyncError = '';
@@ -207,20 +215,25 @@ function formatSyncTime(timestamp) {
 }
 function maybeAutoSync(startup = false) {
   clearTimeout(syncTimer);
-  if (!snapshot.repo || syncing || blockedAuth || !navigator.onLine) return;
-  const now = nowMs();
-  const last = Math.max(lastSyncAt, lastAttemptAt);
-  const delay = last + AUTO_SYNC_INTERVAL_MS - now;
-  if (last && now >= last && delay > 0) {
-    if (startup) void runSync(true);
-    else syncTimer = setTimeout(maybeAutoSync, delay);
-  } else {
-    void runSync();
+  if (startup) {
+    scheduleReady = true;
+    startupPending = schedule.enabled && schedule.startup;
+    // With startup checks off, a missed deadline starts a fresh interval.
+    const last = Math.max(lastSyncAt,schedule.reset);
+    if (!schedule.startup && (nowMs() - last >= schedule.minutes * 60000 || last > nowMs())) lastAttemptAt = nowMs();
   }
+  if (!scheduleReady || !schedule.enabled || !snapshot.repo || snapshot.signedOut || syncing || blockedAuth || !navigator.onLine) return;
+  const now = nowMs();
+  const last = Math.max(lastSyncAt,lastAttemptAt,schedule.reset);
+  const delay = last + schedule.minutes * 60000 - now;
+  if (!last || now < last || delay <= 0) void runSync();
+  else if (startupPending) void runSync(true);
+  else syncTimer = setTimeout(maybeAutoSync,Math.min(delay,2147483647));
 }
 
 async function runSync(pullOnly = false) {
-  if (!snapshot.repo || syncing || blockedAuth || !navigator.onLine) return;
+  if (!snapshot.repo || snapshot.signedOut || syncing || blockedAuth || !navigator.onLine) return;
+  startupPending = false;
   syncing = true;
   clearTimeout(syncTimer);
   if (!pullOnly) lastAttemptAt = nowMs();
@@ -254,18 +267,20 @@ async function runSync(pullOnly = false) {
 }
 let statusAction = '';
 function updateStatus() {
-  $('manage-sync').disabled = !loaded;
+  $('manage-sync').disabled = !loaded || syncing;
   $('sync-repository').textContent = snapshot.repo || (loaded ? '尚未连接' : '正在读取仓库');
   const manualSync = $('manual-sync');
   manualSync.disabled = !loaded || !snapshot.repo || syncing || !navigator.onLine;
   manualSync.textContent = syncing ? '正在同步…' : '手动更新';
   let scheduleText;
+  const frequency = '每 ' + duration(schedule.minutes) + '检查，有修改才同步';
   if (!loaded) scheduleText = '正在读取同步状态';
-  else if (!snapshot.repo) scheduleText = '连接仓库后，每 2 小时检查，有修改才同步';
+  else if (snapshot.signedOut) scheduleText = '已退出登录，本机数据保留';
   else if (syncing) scheduleText = '正在与 GitHub 同步…';
-  else if (!navigator.onLine) scheduleText = '当前离线，联网后可手动更新';
-  else if (lastSyncAt) scheduleText = `每 2 小时检查，有修改才同步 · 上次检查 ${formatSyncTime(lastSyncAt)}`;
-  else scheduleText = '每 2 小时检查，有修改才同步，可随时手动更新';
+  else if (!schedule.enabled) scheduleText = '自动同步已关闭';
+  else if (!snapshot.repo) scheduleText = '连接仓库后，' + frequency;
+  else if (!navigator.onLine) scheduleText = '离线保存中，联网后检查到期任务';
+  else scheduleText = frequency + (lastSyncAt ? ' · 上次检查 ' + formatSyncTime(lastSyncAt) : '');
   $('sync-schedule').textContent = scheduleText;
   showError($('sync-error'), lastSyncError && !syncing ? lastSyncError.replace(/^AUTH_REQUIRED[:：]?\s*/, '') : '');
   let label, action = '', button = '', state = 'neutral';
@@ -277,6 +292,8 @@ function updateStatus() {
     label = '正在读取本机月历';
   } else if (writes.size) {
     label = '正在保存到本机'; state = 'busy';
+  } else if (snapshot.signedOut) {
+    label = '已存本机 · 已退出登录'; action = 'auth'; button = '登录 GitHub';
   } else if (blockedAuth) {
     label = '已存本机，待同步'; action = 'auth'; button = '重新连接 GitHub'; state = 'error';
   } else if (snapshot.conflicts) {
@@ -683,6 +700,16 @@ function closeFull(returnToCell = true) {
   if (returnToCell) activateDay(date, selection, body);
 }
 
+async function connected(signedOut = false) {
+  $('connection').close();
+  if ($('preferences').open && !signedOut) $('preferences').close();
+  blockedAuth = signedOut;
+  confirmedRepo = '';
+  lastSyncError = '';
+  clearTimeout(syncTimer);
+  if (await refresh() && !signedOut) { scheduleReady = true; void runSync(); }
+}
+const login = githubLogin({invoke, connected, busy: value => { connecting = value; }});
 function openConnection() {
   if (!loaded) return;
   finishEditor();
@@ -692,11 +719,11 @@ function openConnection() {
   $('connect-submit').textContent = snapshot.repo ? '更新凭据' : '连接仓库';
   showError($('connect-error'), '');
   $('connection').showModal();
-  (snapshot.repo ? $('access-token') : $('repository')).focus();
+  login.open(snapshot);
 }
 $('connect-form').addEventListener('submit', async event => {
   event.preventDefault();
-  if (connecting) return;
+  if (connecting || $('github-manual').hidden) return;
   const repo = $('repository').value.trim();
   const token = $('access-token').value.trim();
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
@@ -710,14 +737,7 @@ $('connect-form').addEventListener('submit', async event => {
   try {
     await invoke('connect_repo', {repo, token});
     $('access-token').value = '';
-    $('connection').close();
-    if ($('preferences').open) $('preferences').close();
-    blockedAuth = false;
-    lastSyncError = '';
-    confirmedRepo = '';
-    if (await refresh()) {
-      void runSync();
-    }
+    await connected();
   } catch (error) {
     showError($('connect-error'), String(error).replaceAll(token, '••••').replace(/^AUTH_REQUIRED[:：]?\s*/, ''));
   } finally {
@@ -798,7 +818,7 @@ $('settings').addEventListener('click', () => afterComposition(() => {
 $('manage-sync').addEventListener('click', openConnection);
 $('manual-sync').addEventListener('click', () => {
   if (!loaded || !snapshot.repo || syncing || !navigator.onLine) return;
-  if (blockedAuth) { openConnection(); return; }
+  if (blockedAuth || snapshot.signedOut) { openConnection(); return; }
   lastSyncError = '';
   void runSync();
 });
@@ -902,7 +922,7 @@ $('today').addEventListener('click', () => afterComposition(() => {
 }));
 $('retry').addEventListener('click', async () => {
   if (statusAction === 'local') { writes.retry(); await writes.settle(); }
-  else if (statusAction === 'read') { if (await refresh()) maybeAutoSync(); }
+  else if (statusAction === 'read') { if (await refresh()) maybeAutoSync(!scheduleReady); }
   else if (statusAction === 'auth') afterComposition(openConnection);
   else if (statusAction === 'sync') void runSync();
   else if (statusAction === 'conflict') {
@@ -938,7 +958,7 @@ function updateToday() {
 }
 function resume() {
   updateToday();
-  if (readError) refresh().then(ok => { if (ok) maybeAutoSync(); });
+  if (readError) refresh().then(ok => { if (ok) maybeAutoSync(!scheduleReady); });
   else { updateStatus(); maybeAutoSync(); }
 }
 window.addEventListener('online', resume);
