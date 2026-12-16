@@ -71,7 +71,7 @@ impl Day {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 const DAY_COLUMNS: &str =
@@ -92,6 +92,12 @@ impl Store {
                  revision INTEGER NOT NULL, base TEXT NOT NULL, sha TEXT,
                  alternate TEXT, alternatives TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS notebook (
+                 id TEXT PRIMARY KEY NOT NULL, rev INTEGER NOT NULL DEFAULT 1, sha TEXT,
+                 dirty INTEGER NOT NULL DEFAULT 1, sent BLOB, conflict_sha TEXT,
+                 header TEXT, data TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS notebook_pending ON notebook(id) WHERE dirty=1;
              CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);",
         )?;
         let tx = Transaction::new_unchecked(&db, TransactionBehavior::Immediate)?;

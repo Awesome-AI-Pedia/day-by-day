@@ -595,7 +595,8 @@ test('卷页和撕页有不同纸面效果，每次翻月只播放一次对应�
   assert.deepEqual(await evaluate("sounds()"),['curl','tear']);
 
   await command('Page.navigate',{url});
-  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  // Reloading inside the 12-hour sync window reads SQLite without a GitHub request.
+  await until("window.fixture?.calls.some(c=>c.name==='snapshot') && el('turn-style').value === 'tear'");
   await evaluate("el('settings').click()");
   assert.equal(await evaluate("el('turn-style').value"),'tear');
   assert.equal(await evaluate("el('turn-paper').value"),'notebook');
@@ -846,4 +847,70 @@ test('12个月按四季展示不同背景，年视图、快速翻月、星空和
   await until("!document.body.classList.contains('has-background') && sceneURL().includes('night-winter.webp')");
   await evaluate("el('effect-style').value='leaves'; el('effect-style').dispatchEvent(new Event('change'))");
   await until("showsScene('12')");
+});
+
+const notebookFixture = bootstrap + `
+  const originalInvoke = __TAURI__.core.invoke;
+  const books = fixture.books = new Map();
+  __TAURI__.core.invoke = async (name, args = {}) => {
+    if (name === 'notebook_list') return [...books.values()].filter(n => args.known?.[n.id] !== n.rev);
+    if (name === 'notebook_dates') return [...books.values()].map(n => n.data.split('\\n')[0]);
+    if (name === 'notebook_put') {
+      if ((books.get(args.id)?.rev || 0) !== args.rev) throw Error('NOTE_STALE');
+      books.set(args.id,{...args,rev:args.rev+1});
+      return args.rev+1;
+    }
+    if (name === 'notebook_search_days') return [...fixture.rows.values()].filter(d => d.body.includes(args.query));
+    if (name === 'vault_create') return {config:'fixture',recovery:'RILI-TEST'};
+    if (name === 'vault_seal') return btoa(encodeURIComponent(args.plain));
+    if (name === 'vault_open') return decodeURIComponent(atob(args.cipher));
+    return originalInvoke(name,args);
+  };
+  window.q = s => document.querySelector(s);
+  window.click = s => q(s).click();
+  window.fill = (s,value) => {
+    const input = q(s);
+    input.value = value;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  };
+`;
+
+test('记事本三栏和卡片、日期关联、搜索、锁定与重新打开', {skip: !available, timeout:30000}, async t => {
+  const {evaluate, command, until, url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c => c.name === 'snapshot')");
+  await evaluate("click('#view-book')");
+  await until("!!q('.bk-create')");
+  await evaluate("click('.bk-create')");
+  await until("!!q('#book .be-body')");
+  await evaluate("fill('.bk-title','春日散步'); q('.be-body').focus(); type('在湖边遇见一只白鹭')");
+  assert.equal(await evaluate('riliPrepareClose()'),true);
+  await until("[...fixture.books.values()].some(n => n.data.includes('白鹭'))");
+  await evaluate("click('[data-mode=cards]')");
+  await until("q('.bk-card')?.innerText.includes('春日散步')");
+  await evaluate("click('.bk-card');click('[title=关联日历]')");
+  await until("!!q('dialog[open] [name=day]')");
+  await evaluate("fill('[name=day]','2026-08-16');click('.bk-dialog .primary')");
+  await evaluate("riliPrepareClose()");
+  await until("!!day('2026-08-16').querySelector('.linked')");
+  await evaluate("click('#view-month');day('2026-08-16').querySelector('.day-notes').click()");
+  await until("q('.bk-title')?.value === '春日散步'");
+  await evaluate("click('[title=返回卡片墙]');click('[data-mode=list]');fill('.bk-search input','first line')");
+  await until("!!q('.bk-day')");
+  await evaluate("fill('.bk-search input','');click('[title=私密空间]')");
+  await until("!!q('[name=password]')");
+  await evaluate("fill('[name=password]','examplepass');fill('[name=repeat]','examplepass');click('.bk-dialog .primary')");
+  await until("q('.bk-dialog p')?.innerText.includes('RILI-TEST')");
+  await evaluate("click('.bk-dialog .primary')");
+  await until("!!q('[title=新建私密笔记]')");
+  await evaluate("click('.bk-create');fill('.bk-title','不可见内容')");
+  await evaluate("riliPrepareClose()");
+  assert.equal(await evaluate("[...fixture.books.values()].some(n=>n.data.includes('不可见内容'))"),false);
+  await evaluate("click('[title=立即上锁]')");
+  await until("!q('[title=立即上锁]') && !q('#book').textContent.includes('不可见内容')");
+  await evaluate("click('[title=私密空间]')");
+  await until("!!q('[name=secret]')");
+  await evaluate("fill('[name=secret]','examplepass');click('.bk-dialog .primary')");
+  await until("q('.bk-title')?.value === '不可见内容'");
 });

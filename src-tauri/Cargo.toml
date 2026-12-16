@@ -1,24 +1,33 @@
 [package]
 name = "rili"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 description = "以 GitHub 私有仓库同步的桌面月历"
 publish = false
 
 [build-dependencies]
+cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# aes-gcm 的 zeroize 仅擦除 GHASH 临时密钥，AES 轮密钥需单独开启。
+aes = { version = "0.8", features = ["zeroize"] }
+aes-gcm = { version = "0.10", features = ["zeroize"] }
 anyhow = "1"
+argon2 = { version = "0.5", features = ["zeroize"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 diffy = "0.4"
+getrandom = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 rusqlite = "0.37"
 security-framework = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 tauri = { version = "2", features = [] }
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

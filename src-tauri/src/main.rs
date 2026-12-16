@@ -1,7 +1,10 @@
 mod github;
+mod notebook;
+mod notebook_mac;
 mod paper_sound;
 mod store;
 mod sync;
+mod vault;
 
 use anyhow::{bail, Result};
 use github::{load_token, save_token, Github};
@@ -150,6 +153,9 @@ fn finish_close(app: AppHandle) {
 }
 
 fn flush_before_close(app: &AppHandle) {
+    if notebook_mac::close_panels(app) {
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.eval(
             r#"
@@ -169,7 +175,9 @@ fn flush_before_close(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .manage(vault::Vault::default())
         .setup(|app| {
+            notebook_mac::setup(app.handle());
             let directory = app.path().app_data_dir()?;
             std::fs::create_dir_all(&directory)?;
             let store = Store::open(&directory.join("calendar.sqlite3"))?;
@@ -206,10 +214,13 @@ fn main() {
             };
             let month = navigation_item("view-month", "月视图", "CmdOrCtrl+1")?;
             let year = navigation_item("view-year", "年视图", "CmdOrCtrl+2")?;
+            let notes = navigation_item("view-book", "记事本", "CmdOrCtrl+3")?;
+            let new_note = navigation_item("new-note", "新建笔记", "CmdOrCtrl+N")?;
+            let search = navigation_item("search-notes", "搜索笔记与计划", "CmdOrCtrl+K")?;
             let previous = navigation_item("prev", "向前翻页", "CmdOrCtrl+BracketLeft")?;
             let next = navigation_item("next", "向后翻页", "CmdOrCtrl+BracketRight")?;
             let view = SubmenuBuilder::new(app, "显示")
-                .items(&[&month, &year])
+                .items(&[&month, &year, &notes, &new_note, &search])
                 .separator()
                 .items(&[&previous, &next])
                 .build()?;
@@ -223,12 +234,36 @@ fn main() {
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit-calendar" => flush_before_close(app),
-            command @ ("view-month" | "view-year" | "prev" | "next") => {
+            command @ ("view-month" | "view-year" | "view-book" | "new-note" | "search-notes"
+            | "prev" | "next") => {
                 let _ = app.emit_to("main", "calendar-navigate", command);
             }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            notebook::notebook_get,
+            notebook::notebook_dates,
+            notebook::notebook_list,
+            notebook::notebook_put,
+            notebook::notebook_sync,
+            notebook::notebook_pending,
+            notebook::notebook_search_days,
+            notebook::notebook_resolve,
+            vault::vault_create,
+            vault::vault_unlock,
+            vault::vault_open,
+            vault::vault_seal,
+            vault::vault_touch,
+            vault::vault_enable_touch,
+            vault::vault_lock,
+            notebook_mac::book_browse,
+            notebook_mac::book_download,
+            notebook_mac::book_remind,
+            notebook_mac::book_panel_open,
+            notebook_mac::book_panel,
+            notebook_mac::book_close,
+            notebook_mac::book_shortcut,
+            notebook_mac::book_changed,
             snapshot,
             save_day,
             resolve_day,
@@ -249,11 +284,21 @@ fn main() {
             match event {
                 RunEvent::WindowEvent {
                     event: WindowEvent::CloseRequested { api, .. },
+                    label,
                     ..
                 } => {
                     api.prevent_close();
-                    flush_before_close(app);
+                    if label.starts_with("jot-") {
+                        notebook_mac::request_close(app, &label);
+                    } else {
+                        flush_before_close(app);
+                    }
                 }
+                RunEvent::WindowEvent {
+                    event: WindowEvent::Destroyed,
+                    label,
+                    ..
+                } if label.starts_with("jot-") => notebook_mac::panel_closed(app),
                 RunEvent::ExitRequested { api, .. } if app.get_webview_window("main").is_some() => {
                     api.prevent_exit();
                     flush_before_close(app);

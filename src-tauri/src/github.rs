@@ -10,7 +10,9 @@ use reqwest::{
 use security_framework::passwords::{generic_password, set_generic_password, PasswordOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{collections::BTreeMap, fmt, time::Duration};
+use std::{collections::BTreeMap, fmt, io::Read, time::Duration};
+
+use crate::notebook::{valid_id, NoteRemote, MAX_NOTE_BYTES};
 
 const KEYCHAIN_SERVICE: &str = "app.rili.calendar.github";
 const KEYCHAIN_ACCOUNT: &str = "current-repository";
@@ -203,6 +205,23 @@ struct Deleted {
     _removed: (),
 }
 
+#[derive(Deserialize)]
+struct Tree {
+    tree: Vec<Entry>,
+    truncated: bool,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    path: String,
+    mode: String,
+    sha: String,
+}
+
+fn valid_sha(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn checked(response: Response) -> Result<Response> {
     let status = response.status();
     if status.is_success() {
@@ -359,8 +378,7 @@ impl Github {
         if blob.encoding == "none" {
             // GitHub omits inline content for files over 1 MiB. Pin the fallback to this exact version.
             ensure!(
-                matches!(blob.sha.len(), 40 | 64)
-                    && blob.sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                valid_sha(&blob.sha),
                 GithubFailure::InvalidDay("GitHub 文件 SHA 无效")
             );
             let response = self
@@ -424,6 +442,15 @@ impl Github {
             );
             payload["sha"] = json!(sha);
         }
+        self.send_write(request, payload, body.is_empty())
+    }
+
+    fn send_write(
+        &self,
+        request: RequestBuilder,
+        payload: serde_json::Value,
+        delete: bool,
+    ) -> Result<Option<String>> {
         let response = request
             .json(&payload)
             .send()
@@ -449,7 +476,7 @@ impl Github {
         }
         let response = checked(response)?;
         let incomplete = || GithubFailure::Refetch("GitHub 写入回执不完整，将重新读取远端版本");
-        if body.is_empty() {
+        if delete {
             ensure!(status == StatusCode::OK, incomplete());
             response.json::<Deleted>().context(incomplete())?;
             return Ok(None);
@@ -464,6 +491,83 @@ impl Github {
             GithubFailure::Refetch("GitHub 写入回执缺少 SHA，将重新读取远端版本")
         );
         Ok(Some(uploaded.content.sha))
+    }
+
+    fn tree(&self, reference: &str) -> Result<Vec<Entry>> {
+        let response = self
+            .get(&format!("/git/trees/{reference}"))
+            .send()
+            .context("无法读取 GitHub 目录")?;
+        if reference == "HEAD" && response.status() == StatusCode::CONFLICT {
+            // 空仓库没有 HEAD。只有确认无分支时才按空目录处理。
+            let branches: Vec<serde_json::Value> =
+                checked(self.get("/branches?per_page=1").send()?)?.json()?;
+            if branches.is_empty() {
+                return Ok(vec![]);
+            }
+        }
+        let tree: Tree = checked(response)?.json().context("GitHub 目录格式无效")?;
+        ensure!(!tree.truncated, "GitHub 目录不完整，已暂停记事本同步");
+        Ok(tree.tree)
+    }
+}
+
+impl NoteRemote for Github {
+    fn index(&self) -> Result<BTreeMap<String, String>> {
+        // 逐层读取 Git 树，绕开 Contents 目录接口的 1000 条上限。
+        let mut files = BTreeMap::new();
+        let Some(dir) = self.tree("HEAD")?.into_iter().find(|e| e.path == "notes") else {
+            return Ok(files);
+        };
+        ensure!(
+            dir.mode == "040000" && valid_sha(&dir.sha),
+            "GitHub 的 notes 路径不是目录"
+        );
+        for entry in self.tree(&dir.sha)? {
+            let Some(id) = entry.path.strip_suffix(".md").filter(|id| valid_id(id)) else {
+                continue;
+            };
+            ensure!(
+                matches!(entry.mode.as_str(), "100644" | "100755") && valid_sha(&entry.sha),
+                "GitHub 的 notes/{id}.md 不是有效的普通文件"
+            );
+            files.insert(id.to_owned(), entry.sha);
+        }
+        Ok(files)
+    }
+
+    fn fetch(&self, sha: &str) -> Result<String> {
+        ensure!(valid_sha(sha), "笔记版本无效");
+        let response = checked(
+            self.get(&format!("/git/blobs/{sha}"))
+                .header(ACCEPT, "application/vnd.github.raw+json")
+                .timeout(Duration::from_secs(180))
+                .send()
+                .context("无法读取 GitHub 笔记")?,
+        )?;
+        let mut data = String::new();
+        response
+            .take(MAX_NOTE_BYTES as u64 + 1)
+            .read_to_string(&mut data)
+            .context("无法完整读取 UTF-8 笔记")?;
+        ensure!(data.len() <= MAX_NOTE_BYTES, "GitHub 笔记过大");
+        Ok(data)
+    }
+
+    fn put(&self, id: &str, data: &str, sha: Option<&str>) -> Result<String> {
+        ensure!(valid_id(id), "笔记编号无效");
+        let mut payload = json!({"message":"同步记事本", "content":STANDARD.encode(data)});
+        if let Some(sha) = sha {
+            ensure!(valid_sha(sha), "笔记版本无效");
+            payload["sha"] = json!(sha);
+        }
+        let request = self
+            .client
+            .put(format!("{}/contents/notes/{id}.md", self.repo_url))
+            .timeout(Duration::from_secs(180));
+        self.send_write(request, payload, false)?
+            .filter(|sha| valid_sha(sha))
+            .context(GithubFailure::Refetch("GitHub 未确认笔记版本"))
     }
 }
 
@@ -536,6 +640,71 @@ mod tests {
 
     fn private_repo() -> Value {
         json!({"private":true, "permissions":{"push":true}})
+    }
+
+    #[test]
+    fn notebook_uses_immutable_tree_and_blob_paths_beyond_a_thousand_notes() -> Result<()> {
+        let tree = "12".repeat(20);
+        let blob = "ab".repeat(20);
+        let id = "10000000-0000-4000-8000-000000001000";
+        let entries: Vec<_> = (0..1001).map(|n|
+            json!({"path":format!("10000000-0000-4000-8000-{n:012}.md"), "mode":"100644", "sha":blob})
+        ).collect();
+        let (gh, log) = fixture(vec![
+            (
+                200,
+                json!({"truncated":false,"tree":[{"path":"notes","mode":"040000","sha":tree}]}),
+            ),
+            (200, json!({"truncated":false,"tree":entries})),
+            (200, json!("raw")),
+            (200, json!({"content":{"sha":blob}})),
+            (409, json!({})),
+        ]);
+        let index = gh.index()?;
+        assert_eq!(index.len(), 1001);
+        assert_eq!(gh.fetch(&index[id])?, r#""raw""#);
+        assert_eq!(gh.put(id, "更新", Some(&blob))?, blob);
+        assert!(should_refetch_after_write(
+            &gh.put(id, "过期", Some(&blob)).unwrap_err()
+        ));
+        let calls = log.join().unwrap();
+        assert_eq!(
+            calls[0].line,
+            "GET /repos/me/calendar/git/trees/HEAD HTTP/1.1"
+        );
+        assert_eq!(
+            calls[1].line,
+            format!("GET /repos/me/calendar/git/trees/{tree} HTTP/1.1")
+        );
+        assert_eq!(
+            calls[2].line,
+            format!("GET /repos/me/calendar/git/blobs/{blob} HTTP/1.1")
+        );
+        assert_eq!(
+            calls[3].line,
+            format!("PUT /repos/me/calendar/contents/notes/{id}.md HTTP/1.1")
+        );
+        assert_eq!(calls[3].body["sha"], blob);
+        assert_eq!(calls[3].body["content"], STANDARD.encode("更新"));
+        Ok(())
+    }
+
+    #[test]
+    fn notebook_distinguishes_an_empty_repository_from_an_incomplete_tree() {
+        let (gh, _) = fixture(vec![
+            (409, json!({})),
+            (200, json!([])),
+            (200, json!({"truncated":true,"tree":[]})),
+            (
+                200,
+                json!({"truncated":false,"tree":[{"path":"notes","mode":"120000","sha":"a".repeat(40)}]}),
+            ),
+        ]);
+        assert!(gh.index().unwrap().is_empty());
+        assert!(gh.index().is_err());
+        assert!(gh.index().is_err());
+        assert!(gh.fetch("../bad").is_err());
+        assert!(gh.put("../bad", "a", None).is_err());
     }
 
     #[test]

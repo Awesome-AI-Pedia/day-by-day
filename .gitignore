@@ -5,3 +5,6 @@
 /dist/
 /web/quill.js
 /web/quill.js.LICENSE.txt
+/web/book-vendor.mjs
+/web/book-vendor.mjs.LICENSE.txt
+/web/book-icons.mjs

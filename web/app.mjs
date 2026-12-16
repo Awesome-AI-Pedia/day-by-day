@@ -1,3 +1,4 @@
+import {metadata} from './book-store.mjs';
 import {holidayFor, hasHolidayYear} from './holidays.mjs';
 import {setCalendarSeason} from './seasons.mjs';
 import {initAppearance} from './appearance.mjs';
@@ -26,6 +27,63 @@ const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
 let today = dateKey(new Date());
 let month = today.slice(0, 7);
 let view = 'month';
+let book;
+let loadingBook;
+let bookDates = new Map();
+const notebook = () => loadingBook ??= import('./notebook.mjs').then(({createNotebook}) =>
+  book = createNotebook($('book'), {invoke, repo: () => snapshot.repo,
+    goToDate: date => activateDay(date), refreshLinks, schedulePlan}));
+
+async function showBook(options = {}) {
+
+  pageTurn.cancel();
+  finishEditor();
+  view = 'book';
+  updateViewControls();
+  $('year').textContent = '月历';
+  $('month').textContent = '记事本';
+  try {
+    const instance = await notebook();
+    if (view === 'book') await instance.show(options);
+  } catch (error) {
+    $('book').textContent = '打开记事本失败，请重新打开月历。' + error;
+    console.error(error);
+  }
+}
+
+async function schedulePlan(date, text) {
+  if (!text.trim()) return;
+  const data = await invoke('snapshot', {start:date, end:date});
+  const before = writes.draft(date) ?? data.days.find(day => day.date === date)?.body ?? '';
+  writes.edit(date, before, [before, text].filter(Boolean).join('\n'));
+  if (!await writes.settle()) throw Error('保存计划失败，请在月历重试');
+  enqueueSync(date.slice(0, 7));
+}
+
+async function refreshLinks() {
+  const rows = await invoke('notebook_dates') || [];
+  const incoming = new Map();
+  for (const line of rows) {
+    try {
+      const m = metadata(line);
+      if (!m?.date || m.deleted || m.kind) continue;
+      if (!incoming.has(m.date)) incoming.set(m.date, []);
+      incoming.get(m.date).push(m);
+    } catch { /* A malformed remote entry cannot hide valid dates. */ }
+  }
+  bookDates = incoming;
+  for (const cell of cells.values()) markNotes(cell);
+}
+
+function markNotes(cell) {
+  const button = cell.el.querySelector('.day-notes');
+  const links = bookDates.get(cell.date) || [];
+  button.textContent = links.length ? '▤ ' + links.length : '＋';
+  button.classList.toggle('linked', Boolean(links.length));
+  button.title = links.length ? links.map(item => item.title || '无标题笔记').join('、') : '为这天写笔记';
+  button.setAttribute('aria-label', button.title);
+}
+
 let overviewMonth = month;
 let snapshot = {days: [], repo: null, pending: 0, conflicts: 0};
 const records = new Map();
@@ -268,7 +326,7 @@ function mountMonth() {
     el.tabIndex = (date === today || (today.slice(0, 7) !== month && date === month + '-01')) ? 0 : -1;
     el.setAttribute('role', 'group');
     el.setAttribute('aria-label', dateLabel(date) + '计划' + (holiday ? '，' + holiday.detail : ''));
-    el.innerHTML = '<div class="day-head"><span class="day-number"></span><span class="holiday-mark" hidden></span><button class="conflict-flag" hidden>冲突</button></div><div class="day-content"><div class="preview"></div><button class="expand" hidden>展开全文</button></div>';
+    el.innerHTML = '<div class="day-head"><span class="day-number"></span><span class="holiday-mark" hidden></span><button class="day-notes" tabindex="-1"></button><button class="conflict-flag" hidden>冲突</button></div><div class="day-content"><div class="preview"></div><button class="expand" hidden>展开全文</button></div>';
     const num = el.querySelector('.day-number');
     num.textContent = Number(date.slice(-2));
     if (holiday) {
@@ -283,6 +341,7 @@ function mountMonth() {
       expand: el.querySelector('.expand'), flag: el.querySelector('.conflict-flag'), body: undefined,
     };
     cells.set(date, cell);
+    markNotes(cell);
     el.addEventListener('click', event => onCellClick(cell, event));
     el.addEventListener('keydown', event => {
       if (event.target !== el || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -390,6 +449,10 @@ function previewSelection(cell) {
 }
 function onCellClick(cell, event) {
   if (!loaded || event.target.closest('.inline-editor')) return;
+  if (event.target.closest('.day-notes')) {
+    afterComposition(() => showBook({date:cell.date, create:!bookDates.has(cell.date)}));
+    return;
+  }
   if (event.target.closest('.conflict-flag')) { afterComposition(() => openConflict(cell.date)); return; }
   if (event.target.closest('.expand')) { afterComposition(() => openFull(cell.date)); return; }
   const check = event.target.closest('.check');
@@ -411,9 +474,15 @@ function onCellClick(cell, event) {
 function updateViewControls() {
   const annual = view === 'year';
   document.querySelector('main').dataset.view = view;
-  $('month-sheet').hidden = annual;
+  const writing = view === 'book';
+  $('month-sheet').hidden = annual || writing;
+  $('book').hidden = !writing;
+  document.querySelector('.navigation').hidden = writing;
+  document.querySelector('.foot').hidden = writing;
+  $('view-book').setAttribute('aria-pressed', String(writing));
+  if (!writing) book?.leave();
   $('year-sheet').hidden = !annual;
-  $('view-month').setAttribute('aria-pressed', String(!annual));
+  $('view-month').setAttribute('aria-pressed', String(view === 'month'));
   $('view-year').setAttribute('aria-pressed', String(annual));
   const previous = annual ? '上一年' : '上个月';
   const next = annual ? '下一年' : '下个月';
@@ -641,7 +710,10 @@ $('connect-form').addEventListener('submit', async event => {
     blockedAuth = false;
     lastSyncError = '';
     confirmedRepo = '';
-    if (await refresh()) enqueueSync();
+    if (await refresh()) {
+      enqueueSync();
+      void notebook().then(b => b.sync());
+    }
   } catch (error) {
     showError($('connect-error'), String(error).replaceAll(token, '••••').replace(/^AUTH_REQUIRED[:：]?\s*/, ''));
   } finally {
@@ -724,6 +796,7 @@ $('manual-sync').addEventListener('click', () => {
   if (!loaded || !snapshot.repo || syncing || !navigator.onLine) return;
   if (blockedAuth) { openConnection(); return; }
   lastSyncError = '';
+  void notebook().then(b => b.sync());
   enqueueSync(month);
 });
 $('choose-background').addEventListener('click', () => $('background-image').click());
@@ -735,26 +808,31 @@ function navigate(command, animate = false) {
   if (editor?.endingComposition) { queueMicrotask(() => navigate(command, animate)); return; }
   if (document.querySelector('dialog[open]') || editor?.composing) return;
   if (!animate) pageTurn.cancel();
+  if (['view-book','new-note','search-notes'].includes(command)) {
+    void showBook({create:command === 'new-note', search:command === 'search-notes'});
+    return;
+  }
+  if (view === 'book' && (command === 'prev' || command === 'next')) return;
   if (command === 'view-year' && view !== 'year') {
     overviewMonth = month;
     showYear(month.slice(0, 4));
     $('view-year').focus({preventScroll: true});
   } else if (command === 'view-month' && view !== 'month') {
-    switchMonth(overviewMonth);
+    switchMonth(view === 'book' ? month : overviewMonth);
     $('view-month').focus({preventScroll: true});
   } else if (command === 'prev' || command === 'next') {
     movePeriod(command === 'prev' ? -1 : 1, animate);
   }
 }
-for (const id of ['prev', 'next', 'view-month', 'view-year']) {
+for (const id of ['prev', 'next', 'view-month', 'view-year', 'view-book']) {
   $(id).addEventListener('click', () => afterComposition(() => navigate(id, id === 'prev' || id === 'next')));
 }
 // AppKit owns key equivalents in the desktop app, including when a text field has focus.
 if (!window.__TAURI_INTERNALS__) {
   window.addEventListener('keydown', event => {
     if (!event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.defaultPrevented || event.isComposing) return;
-    const command = {Digit1: 'view-month', Digit2: 'view-year', BracketLeft: 'prev', BracketRight: 'next'}[event.code]
-      || {'1': 'view-month', '2': 'view-year', '[': 'prev', ']': 'next'}[event.key];
+    const command = {Digit3:'view-book', KeyN:'new-note', KeyK:'search-notes', Digit1: 'view-month', Digit2: 'view-year', BracketLeft: 'prev', BracketRight: 'next'}[event.code]
+      || {'3':'view-book', '1': 'view-month', '2': 'view-year', '[': 'prev', ']': 'next'}[event.key];
     if (!command) return;
     event.preventDefault();
     if (!event.repeat) navigate(command);
@@ -800,7 +878,7 @@ function updateToday() {
     if (view === 'year') {
       if (overviewMonth === oldMonth) overviewMonth = now.slice(0, 7);
       showYear(overviewMonth.slice(0, 4));
-    } else if (month === oldMonth && now.slice(0, 7) !== month && !editor && !document.querySelector('dialog[open]')) {
+    } else if (view === 'month' && month === oldMonth && now.slice(0, 7) !== month && !editor && !document.querySelector('dialog[open]')) {
       switchMonth(now.slice(0, 7));
     }
     for (const cell of cells.values()) {
@@ -843,6 +921,7 @@ window.riliPrepareClose = async () => {
   editor?.note.flush();
   commit(editor);
   if (workingOnConflict || connecting) return false;
+  if (book && !await book.settle()) return false;
   await appearance.settle();
   return writes.settle();
 };
@@ -851,9 +930,37 @@ updateToday();
 async function initialize() {
   try {
     await window.__TAURI__.event.listen('calendar-navigate', event => navigate(event.payload));
+    await window.__TAURI__.event.listen('book-changed', () => notebook().then(b => b.external()));
+    await window.__TAURI__.event.listen('book-error', e => showError($('shortcut-error'), e.payload));
     await window.__TAURI__.event.listen('calendar-changed', scheduleRead);
   }
   catch { /* The initial read also reports a missing desktop connection. */ }
   if (await refresh()) maybeAutoSync();
 }
-void initialize();
+// macOS normally dispatches the Carbon hot key. A key event delivered
+// directly to the WebView should open the same singleton instead of typing.
+window.addEventListener('keydown', event => {
+  if (!event.altKey || event.ctrlKey || event.shiftKey || event.isComposing || event.repeat) return;
+  const choice = $('jot-shortcut').value;
+  const key = {1:'Space',2:'KeyN',3:'KeyJ'}[choice];
+  if (!key || key !== event.code || event.metaKey !== (choice !== '1')) return;
+  event.preventDefault();
+  void invoke('book_panel',{id:null}).catch(error => showError($('shortcut-error'),String(error)));
+},true);
+async function shortcut() {
+  const choice = $('jot-shortcut').value;
+  localStorage.setItem('jot-shortcut', choice);
+  try {
+    await invoke('book_shortcut', {choice:Number(choice)});
+    showError($('shortcut-error'), '');
+  } catch (error) { showError($('shortcut-error'), String(error)); }
+}
+$('jot-shortcut').value = localStorage.getItem('jot-shortcut') || '1';
+$('jot-shortcut').onchange = shortcut;
+$('lock-delay').value = localStorage.getItem('lock-delay') || '5';
+$('lock-delay').onchange = () => localStorage.setItem('lock-delay', $('lock-delay').value);
+void shortcut();
+void initialize().then(async () => {
+  await refreshLinks();
+  if (snapshot.repo && navigator.onLine) void notebook().then(b => b.sync());
+}).catch(console.error);
