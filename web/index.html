@@ -35,7 +35,13 @@
         <button id="view-year" aria-label="年视图" title="年视图（⌘2）" aria-pressed="false" aria-keyshortcuts="Meta+2">年</button>
         <button id="view-book" title="记事本（⌘3）" aria-pressed="false" aria-keyshortcuts="Meta+3">记事本</button>
       </div>
-      <button id="settings" class="settings" aria-haspopup="dialog"><span class="sliders" aria-hidden="true"><i></i><i></i></span>设置</button>
+      <div class="header-actions">
+        <button id="global-search" class="settings" aria-haspopup="dialog" aria-keyshortcuts="Meta+K" aria-label="全局搜索" title="全局搜索（⌘K）">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+          <span>全局搜索</span><kbd>⌘ K</kbd>
+        </button>
+        <button id="settings" class="settings" aria-haspopup="dialog"><span class="sliders" aria-hidden="true"><i></i><i></i></span>设置</button>
+      </div>
     </header>
     <section id="month-sheet" class="sheet" aria-labelledby="heading">
       <div class="weekdays" aria-hidden="true">

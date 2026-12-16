@@ -93,7 +93,10 @@ export function choose(title, entries, anchor) {
       const r = anchor.getBoundingClientRect();
       dialog.style.margin = '0';
       dialog.style.left = Math.max(8, Math.min(r.left, innerWidth - dialog.offsetWidth - 12)) + 'px';
-      dialog.style.top = Math.max(8, Math.min(r.bottom + 5, innerHeight - dialog.offsetHeight - 12)) + 'px';
+      const below = r.bottom + 5;
+      const above = r.top - dialog.offsetHeight - 5;
+      const top = below + dialog.offsetHeight > innerHeight - 12 && above >= 8 ? above : below;
+      dialog.style.top = Math.max(8, Math.min(top, innerHeight - dialog.offsetHeight - 12)) + 'px';
     }
   });
 }

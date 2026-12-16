@@ -863,7 +863,9 @@ const notebookFixture = bootstrap + `
       books.set(args.id,{...args,rev:args.rev+1});
       return args.rev+1;
     }
-    if (name === 'notebook_search_days') return [...fixture.rows.values()].filter(d => d.body.includes(args.query));
+    if (name === 'notebook_search_days') return [...fixture.rows.values()]
+      .filter(d => (!args.before || d.date < args.before) && (d.body.includes(args.query) || d.date.includes(args.query) || d.body.includes('<!--rili:format-v1-->')))
+      .sort((a,b) => b.date.localeCompare(a.date)).slice(0,100);
     if (name === 'vault_create') return {config:'fixture',recovery:'RILI-TEST'};
     if (name === 'vault_seal') return btoa(encodeURIComponent(args.plain));
     if (name === 'vault_open') return decodeURIComponent(atob(args.cipher));
@@ -910,8 +912,21 @@ test('记事本三栏和卡片、日期关联、搜索、锁定与重新打开',
   await evaluate("click('.bk-create');fill('.bk-title','不可见内容')");
   await evaluate("riliPrepareClose()");
   assert.equal(await evaluate("[...fixture.books.values()].some(n=>n.data.includes('不可见内容'))"),false);
+  await evaluate("click('#global-search')");
+  await until("!!q('.finder[open]')");
+  await evaluate("fill('.finder input','不可见内容')");
+  await until("q('.finder-row')?.innerText.includes('私密')");
+  await evaluate("key('Escape')");
+  await until("!q('.finder')");
   await evaluate("click('[title=立即上锁]')");
   await until("!q('[title=立即上锁]') && !q('#book').textContent.includes('不可见内容')");
+  await evaluate("click('#global-search')");
+  await until("!!q('.finder[open]')");
+  await evaluate("fill('.finder input','不可见内容')");
+  await until("q('.finder-foot')?.innerText.includes('0 条结果')");
+  assert.equal(await evaluate("q('.finder-list').textContent.includes('不可见内容')"),false);
+  await evaluate("key('Escape')");
+  await until("!q('.finder')");
   await evaluate("click('[title=私密空间]')");
   await until("!!q('[name=secret]')");
   await evaluate("fill('[name=secret]','examplepass');click('.bk-dialog .primary')");
@@ -953,4 +968,67 @@ test('自动检查间隔两小时，空检查不传正文，离线恢复合并�
   await evaluate("click('#view-month'); click('#settings'); click('#manual-sync')");
   await until("syncCalls().length===6 && !q('#manual-sync').disabled");
   assert.equal(await evaluate('syncCalls().at(-1)'),'sync_probe');
+});
+
+test('全局搜索从月历和年历直达笔记和跨月计划，侧栏更多可切换分类', {skip: !available, timeout: 25000}, async t => {
+  const {evaluate,command,until,url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture + `
+    fixture.rows.set('2027-05-04',{date:'2027-05-04',body:'去看春<strong>日</strong>展览<!--rili:format-v1-->',revision:1});
+    const addNote = (id,title,tags,body,deleted=false) => books.set(id,{id,rev:1,
+      data:'<!--rili-note:'+JSON.stringify({id,title,tags,deleted})+'-->\\n'+body});
+    addNote('a','春日散步','旅行','湖边的白鹭');
+    addNote('b','露营清单','周末','春日野餐，带上帐篷');
+    addNote('c','春日旧稿','','已删除',true);
+    addNote('d','周末书单','读书','走进一片森林');
+    addNote('e','下次远足','旅行','山顶见');
+  `});
+  await command('Emulation.setDeviceMetricsOverride',{width:1160,height:760,deviceScaleFactor:1,mobile:false});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  await evaluate("click('#global-search')");
+  await until("document.activeElement===q('.finder input')");
+  await evaluate("fill('.finder input','春日')");
+  await until("document.querySelectorAll('.finder-row').length===3");
+  assert.equal(await evaluate("q('.finder').innerText.includes('旧稿') || q('.finder').innerText.includes('rili:')"),false);
+  assert.equal(await evaluate("document.querySelectorAll('.finder-row mark').length"),3);
+  await evaluate("key('ArrowDown');key('Enter')");
+  await until("q('.bk-title')?.value==='露营清单'");
+  assert.equal(await evaluate("q('.bk-side').innerText.includes('最近编辑')"),false);
+  await evaluate("click('.bk-more')");
+  await until("!!q('.bk-menu [title=最近编辑]')");
+  assert.equal(await evaluate("q('.bk-menu').getBoundingClientRect().bottom < q('.bk-more').getBoundingClientRect().top"),true);
+  await evaluate("click('.bk-menu [title=最近编辑]')");
+  await until("q('.bk-more').innerText.includes('最近编辑')");
+  await evaluate("click('[title=专注写作]');click('#global-search')");
+  await until("!!q('.finder[open]')");
+  await evaluate("fill('.finder input','旅行')");
+  await until("document.querySelectorAll('.finder-row').length===2");
+  await evaluate("key('Escape')");
+  await until("!q('.finder') && !!q('#book.bk-focus')");
+  await evaluate("click('#view-year');window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyK',key:'k',metaKey:true}))");
+  await until("!!q('.finder[open]')");
+  await evaluate("click('[data-scope=day]');fill('.finder input','春日')");
+  await until("q('.finder-row strong')?.textContent==='2027-05-04'");
+  await evaluate("key('Enter')");
+  await until("!!day('2027-05-04')?.querySelector('.inline-editor')");
+  assert.ok(await evaluate("day('2027-05-04').innerText.includes('春日展览')"));
+});
+
+test('全局搜索可查超过百条的旧计划，输入后立即回车打开准确日期', {skip: !available, timeout:20000}, async t => {
+  const {evaluate,command,until,url} = await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture + `
+    for (let i=0;i<105;i++) {
+      const date = (1900+i)+'-02-01';
+      fixture.rows.set(date,{date,body:'每年体检',revision:1});
+    }
+  `});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  await evaluate("click('#global-search')");
+  await until("!!q('.finder[open]')");
+  await evaluate("fill('.finder input','体检')");
+  await until("q('.finder-foot')?.innerText.includes('105 条结果')");
+  await evaluate("fill('.finder input','1900-02-01');key('Enter')");
+  await until("!!day('1900-02-01')?.querySelector('.inline-editor')");
+  assert.ok(await evaluate("day('1900-02-01').innerText.includes('每年体检')"));
 });

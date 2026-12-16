@@ -2,12 +2,13 @@ import {dateKey} from './calendar.mjs';
 import {icon} from './book-icons.mjs';
 import {el, action, field, ask, choose, saveMarkdown} from './book-ui.mjs';
 import {BookStore, checkpoint, fresh, summary, markdown} from './book-store.mjs';
+import {globalSearch, highlight, searchDays} from './book-search.mjs';
 import {vaultControls} from './book-vault.mjs';
 
 const layouts = [['list','列表','List'],['cards','卡片墙','LayoutGrid']];
 const papers = [['white','纯白纸'],['warm','暖黄信纸'],['green','护眼绿'],['lined','横线纸'],['grid','方格纸'],['night','深色纸']];
-const sections = [['all','全部笔记','Notebook'],['pinned','置顶','Pin'],['favorite','收藏','Star'],
-  ['recent','最近编辑','Clock3'],['inbox','未分类','Inbox']];
+const sections = [['all','全部笔记','Notebook'],['pinned','置顶','Pin'],['favorite','收藏','Star']];
+const extraSections = [['recent','最近编辑','Clock3'],['inbox','未分类','Inbox'],['trash','最近删除','Trash2']];
 const templates = [
   ['会议纪要','## 参会人\n\n## 讨论要点\n\n- \n\n## 决定与行动\n\n- [ ] '],
   ['读书笔记','## 书名与作者\n\n## 摘录\n\n> \n\n## 我的思考\n\n'],
@@ -26,11 +27,6 @@ const label = n => n.title || preview(n).slice(0, 38) || '无标题笔记';
 const stamp = t => new Date(t).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
 const tagsOf = n => n.tags.split(/[\s,#，]+/).filter(Boolean);
 
-function highlight(node, text, query) {
-  const at = query ? text.toLowerCase().indexOf(query.toLowerCase()) : -1;
-  if (at < 0) node.textContent = text;
-  else node.append(text.slice(0,at), el('mark','',text.slice(at,at+query.length)),text.slice(at+query.length));
-}
 function dropTarget(btn, move) {
   btn.ondragover = e => { if (e.dataTransfer.types.includes('application/x-note')) e.preventDefault(); };
   btn.ondrop = e => {
@@ -40,7 +36,7 @@ function dropTarget(btn, move) {
     move(id);
   };
 }
-export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,schedulePlan}) {
+export function createNotebook(root,{invoke,repo,goToDate,openNote,refreshLinks,schedulePlan}) {
   let filter = 'all', date = '', query = '', days = [], active, editor, editorTicket = 0;
   let layout = localStorage.getItem('book-layout') === 'cards' ? 'cards' : 'list';
   let syncTask, initialized = false, listTimer, searchTimer, noticeTimer;
@@ -228,11 +224,21 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
     store.edit(n);
     draw();
   }
+  async function sidebarMenu(anchor) {
+    const entries = [...extraSections,['template','从模板新建','Layers'],['jot','随手记','NotebookPen']];
+    if (store.unlocked) entries.push(['touch','启用 Touch ID','Fingerprint']);
+    const choice = await choose('更多',entries,anchor);
+    if (!choice) return;
+    if (choice === 'template') return template();
+    if (choice === 'jot') return invoke('book_panel',{id:null}).catch(report);
+    if (choice === 'touch') return vault.enableTouch();
+    switchFilter(choice);
+  }
   function drawSide() {
     const create = action('PenLine',isVault() ? '新建私密笔记' : '新建笔记',() => add(),true);
     create.classList.add('bk-create');
     const tools = el('div','bk-new');
-    tools.append(create,action('Layers','从模板新建',template));
+    tools.append(create);
     side.replaceChildren(tools);
     const area = el('div','bk-folders');
     side.append(area);
@@ -244,11 +250,17 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
       btn.classList.add('bk-nav');
       btn.style.paddingLeft = (10 + depth * 13) + 'px';
       btn.setAttribute('aria-pressed',String(key === filter));
-      if (key === 'inbox') dropTarget(btn,id => move(id,''));
+      if (key === 'all') dropTarget(btn,id => move(id,''));
       area.append(btn);
       return btn;
     };
     for (const args of sections) item(...args);
+    const secure = item('vault','私密空间',store.unlocked ? 'LockKeyholeOpen' : 'LockKeyhole');
+    if (store.unlocked) {
+      const row = el('div','bk-vault-row');
+      secure.replaceWith(row);
+      row.append(secure,action('LockKeyhole','立即上锁',vault.lock));
+    }
     const heading = el('div','bk-caption','文件夹');
     heading.append(action('FolderPlus','新建文件夹',() => newFolder()));
     area.append(heading);
@@ -282,16 +294,14 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
     const tags = new Set(notes().filter(n => !n.deleted && !n.private).flatMap(tagsOf));
     if (tags.size) area.append(el('div','bk-caption','标签'));
     for (const tag of tags) item('#'+tag,tag,'Tags');
-    area.append(el('hr'));
-    item('vault','私密空间',store.unlocked ? 'LockKeyholeOpen' : 'LockKeyhole');
-    if (store.unlocked) {
-      area.append(action('LockKeyhole','立即上锁',vault.lock,true),action('Fingerprint','启用 Touch ID',vault.enableTouch,true));
-    }
-    item('trash','最近删除','Trash2');
-    area.append(action('NotebookPen','随手记',() => invoke('book_panel',{id:null}).catch(report),true));
+    const current = extraSections.find(([key]) => key === filter);
+    const more = action('Ellipsis','更多',e => sidebarMenu(e.currentTarget),true);
+    more.classList.add('bk-more');
+    more.setAttribute('aria-haspopup','dialog');
+    if (current) more.append(el('small','',current[1]));
     const foot = el('div','bk-foot');
     foot.append(icon('Cloud'),status);
-    side.append(foot);
+    side.append(more,foot);
   }
 
   async function template() {
@@ -305,7 +315,7 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
   }
   function matches(n) {
     if (filter === 'trash') return !!n.deleted;
-    if (n.deleted || n.private && !query && !isVault()) return false;
+    if (n.deleted || n.private && !isVault()) return false;
     if (date && n.date !== date && (linkedOnly || dateKey(new Date(n.updated)) !== date)) return false;
     if (query && ![n.title,n.tags,preview(n)].join(' ').toLowerCase().includes(query.toLowerCase())) return false;
     if (filter === 'pinned' || filter === 'favorite') return n[filter];
@@ -320,6 +330,8 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
   }
   function drawList() {
     const result = filtered();
+    search.placeholder = isVault() ? '搜索私密笔记' : '搜索笔记与计划';
+    search.setAttribute('aria-label',search.placeholder);
     list.replaceChildren();
     if (date) list.append(action('X',date,() => { date=''; draw(); },true));
     for (const day of days) {
@@ -406,8 +418,8 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
       clearTimeout(searchTimer);
       if (query && !isVault()) searchTimer = setTimeout(async () => {
         const key = query;
-        const matches = await invoke('notebook_search_days',{query:key}).catch(() => []);
-        if (query === key) { days = matches || []; drawList(); }
+        const matches = await searchDays(invoke,key,() => query === key && !isVault()).catch(() => []);
+        if (query === key && !isVault()) { days = matches; drawList(); }
       },140);
     };
     toolbar.append(action('PanelLeft','切换侧栏',() => { collapsed = !collapsed; updateLayout(); }));
@@ -623,18 +635,28 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
       if (!initialized) init();
       await reload();
       if (root.hidden) return;
-      if (options.date || options.search) {
-        switchFilter('all');
-        date = options.date || '';
-        linkedOnly = !!options.date;
-        if (date) {
-          const linked = notes().find(n => n.date === date && !n.deleted && !n.private);
-          if (linked) select(linked);
-          draw();
+      if (options.id) {
+        const note = store.notes.get(options.id);
+        if (!note || note.deleted || note.kind || (note.private && !store.unlocked)) {
+          report('笔记已锁定或不可用');
+          return;
         }
+        filter = note.private ? 'vault' : 'all';
+        resetSearch();
+        visibleCount = Math.max(visibleCount,filtered().indexOf(note)+1);
+        setFocus(false);
+        select(note);
+        draw();
+        list.querySelector('.bk-card[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+      } else if (options.date) {
+        switchFilter('all');
+        date = options.date;
+        linkedOnly = true;
+        const linked = notes().find(n => n.date === date && !n.deleted && !n.private);
+        if (linked) select(linked);
+        draw();
       }
       if (options.create) add();
-      else if (options.search) { select(); search.focus(); search.select(); }
       if (repo() && !syncTask && !options.create) await checked();
     } catch (e) { report(e); }
   }
@@ -653,5 +675,8 @@ export function createNotebook(root,{invoke,repo,goToDate,refreshLinks,scheduleP
       else if (query) { resetSearch(); draw(); }
     }
   });
-  return {show,settle,sync,checked,issue:() => syncIssue,external,leave() { void settle(); }};
+  function find(calendarSaved) {
+    globalSearch({invoke,store,notes,preview,openNote,goToDate,calendarSaved});
+  }
+  return {show,search:find,settle,sync,checked,issue:() => syncIssue,external,leave() { void settle(); }};
 }

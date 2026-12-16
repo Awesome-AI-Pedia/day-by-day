@@ -32,7 +32,7 @@ let loadingBook;
 let bookDates = new Map();
 const notebook = () => loadingBook ??= import('./notebook.mjs').then(({createNotebook}) =>
   book = createNotebook($('book'), {invoke, repo: () => snapshot.repo,
-    goToDate: date => activateDay(date), refreshLinks, schedulePlan}));
+    goToDate: date => activateDay(date), openNote: id => showBook({id}), refreshLinks, schedulePlan}));
 
 async function showBook(options = {}) {
 
@@ -808,8 +808,15 @@ function navigate(command, animate = false) {
   if (editor?.endingComposition) { queueMicrotask(() => navigate(command, animate)); return; }
   if (document.querySelector('dialog[open]') || editor?.composing) return;
   if (!animate) pageTurn.cancel();
-  if (['view-book','new-note','search-notes'].includes(command)) {
-    void showBook({create:command === 'new-note', search:command === 'search-notes'});
+  if (command === 'search-notes') {
+    finishEditor();
+    void notebook().then(instance => {
+      if (!document.querySelector('dialog[open]')) instance.search(writes.settle());
+    });
+    return;
+  }
+  if (command === 'view-book' || command === 'new-note') {
+    void showBook({create:command === 'new-note'});
     return;
   }
   if (view === 'book' && (command === 'prev' || command === 'next')) return;
@@ -824,6 +831,7 @@ function navigate(command, animate = false) {
     movePeriod(command === 'prev' ? -1 : 1, animate);
   }
 }
+$('global-search').onclick = () => afterComposition(() => navigate('search-notes'));
 for (const id of ['prev', 'next', 'view-month', 'view-year', 'view-book']) {
   $(id).addEventListener('click', () => afterComposition(() => navigate(id, id === 'prev' || id === 'next')));
 }

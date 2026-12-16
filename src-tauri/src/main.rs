@@ -231,7 +231,7 @@ fn main() {
             let year = navigation_item("view-year", "年视图", "CmdOrCtrl+2")?;
             let notes = navigation_item("view-book", "记事本", "CmdOrCtrl+3")?;
             let new_note = navigation_item("new-note", "新建笔记", "CmdOrCtrl+N")?;
-            let search = navigation_item("search-notes", "搜索笔记与计划", "CmdOrCtrl+K")?;
+            let search = navigation_item("search-notes", "全局搜索", "CmdOrCtrl+K")?;
             let previous = navigation_item("prev", "向前翻页", "CmdOrCtrl+BracketLeft")?;
             let next = navigation_item("next", "向后翻页", "CmdOrCtrl+BracketRight")?;
             let view = SubmenuBuilder::new(app, "显示")
