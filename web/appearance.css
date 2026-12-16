@@ -83,10 +83,16 @@ body[data-effect="meteor"]:not(.has-background) .page {
 .picture-button { padding: 5px 11px; border: 1px solid var(--rule); border-radius: 7px; background: #f1f6ee; color: var(--pine); font: 550 12px/1.5 var(--body-font); }
 .picture-button:hover:not(:disabled) { background: #e4efdf; }
 #reset-background { font-size: 12px; }
-.sync-preference .setting-row:last-of-type { padding-bottom: 0; }
-.settings-panel .github-account { padding: 12px 14px; margin-bottom: 18px; border-radius: 10px; background: var(--soft); }
-#account-action, #manual-sync { flex-shrink: 0; }
-.sync-preference #sync-title { display: flex; align-items: center; justify-content: space-between; }
+.sync-preference { padding: 14px 16px; border-radius: 13px; background: var(--soft); font-size:14px; }
+.sync-preference > .setting-row { padding:0 0 5px; }
+.sync-preference label { margin:0; }
+#manage-sync { font-size:12px; }
+#sync-options { margin-left:auto; }
+#sync-interval { color:var(--pine); background:var(--paper); border:1px solid var(--rule); border-radius:7px; padding:4px 6px; font-size:12px; }
+#account-action, #manual-sync { width:100%; padding:8px; font-size:13px; }
+#account-action { margin-top:12px; color:white; background:var(--pine); }
+#account-action:hover { background:#204e3d; }
+#sync-schedule { display:block; color:var(--muted); font-size:12px; line-height:1.55; }
 @media (max-height: 650px) {
   .settings-panel { padding: 16px 20px 18px; }
   .settings-panel > header { margin-bottom: 12px; }
@@ -95,7 +101,6 @@ body[data-effect="meteor"]:not(.has-background) .page {
 }
 #sync-custom[hidden], #sync-options[hidden] { display:none; }
 #sync-custom #sync-minutes { width: 100px; margin-left:auto; padding:5px 8px; }
-#sync-schedule { margin:0; }
 #connection { width:min(450px,calc(100vw - 28px)); }
 #connection [hidden] { display:none; }
 #account-summary, #github-status { overflow-wrap:anywhere; white-space:pre-line; }

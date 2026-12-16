@@ -59,28 +59,35 @@
 
 ## 连接 GitHub
 
-1. 打开「心迹」即可开始写。应用将编辑保存到本机 SQLite。
-2. 已经用访问令牌连接的 Mac 可继续使用，无需重新登录。首次设置时，打开「设置 → 登录 GitHub」，点「安装同步应用」，为 [Day-by-Day for Mac](https://github.com/apps/day-by-day-for-mac) 选择专用的私有内容仓库。组织仓库可能需要组织管理员批准。
-3. 点「使用 GitHub 登录」，在 GitHub 输入心迹显示的一次性代码，核对应用名称并授权。回到心迹，选择仓库，点「连接并同步」。若仓库没有出现，请检查安装范围、Contents 读写权限和个人写权限，再刷新列表。已经绑定的客户端只能重新连接原仓库。
-4. 在「设置 → 管理仓库与授权」中也可展开「使用已有访问令牌」，继续使用限定仓库的 [细粒度访问令牌](https://github.com/settings/personal-access-tokens/new)。
+不登录也能使用心迹，计划和笔记会保存在这台 Mac。需要在多台 Mac 之间同步时，再开启云端同步。
+
+1. 在「设置」顶部点「使用 GitHub 登录并开启同步」。
+2. 在 GitHub 输入心迹显示的一次性代码，核对个人账户和 [Day-by-Day for Mac](https://github.com/apps/day-by-day-for-mac) 后授权。首次使用可能还要在 GitHub 确认安装。
+3. 切回心迹，应用会自动检查权限，使用或创建你个人账户下的私有仓库 `day-by-day-content`，然后同步本机内容。若页面仍在等待，点「已授权，重新检查」。
+
+**已有专用仓库？** 如果是默认仓库，换台 Mac 用同一账户登录即可。如果仓库使用其他名字或属于组织，在新 Mac 上先选「设置 → 高级设置 → 手动选择同步仓库」。已绑定的 Mac 只能重连原仓库。原有访问令牌仍可使用。
+
+**只授权给专用仓库。** 如果安装页要求先选仓库，且你不想授予全部仓库的权限，可以先在 GitHub 手动创建名为 `day-by-day-content` 的私有仓库，再单独选中它。普通计划与笔记会以明文保存到私有仓库，请核对仓库的访问成员。敏感笔记请直接写在私密空间。
 
 ### 退出登录
 
-在「设置」顶部核对仓库名，点「退出登录 → 确认退出」。心迹会清除这台 Mac 钥匙串中的 GitHub 凭据并暂停同步。日历、笔记、未同步的修改和仓库绑定都会保留，其他设备不受影响。
+在「设置 → 高级设置」中核对仓库名，点「退出登录 → 确认退出」。心迹会清除这台 Mac 钥匙串中的 GitHub 凭据并暂停同步。日历、笔记、未同步的修改和仓库绑定都会保留，其他设备不受影响。
 
-要恢复同步，在同一位置点「登录 GitHub」并重新连接原仓库。要撤销应用授权，请前往 [GitHub 账户设置](https://github.com/settings/apps/authorizations)。
+要恢复同步，点「重新登录 GitHub」。要撤销授权，请前往 [GitHub 账户设置](https://github.com/settings/apps/authorizations)。
 
 ### 自动同步
 
-默认每 2 小时检查所有月份和笔记，仅传输变化项。在「设置 → 同步」可选择 5、15、30 分钟或 1、2、6、12、24 小时，也可填入自定义整数分钟数并点「应用」。间隔和开关分别保存在每台 Mac 上。更改间隔或重新开启会从当前时间计时。
+默认每 2 小时检查所有月份和笔记，仅传输变化项。在「设置 → 自动同步」可选择 5、15、30 分钟或 1、2、6、12、24 小时，也可填入自定义整数分钟数并点「应用」。间隔和开关分别保存在每台 Mac 上。更改间隔或重新开启会从当前时间计时。
 
-默认启动时检查远端。间隔尚未到期时只拉取更新，保留未上传的本机修改。关闭启动检查后，若已错过上次到期时间，会等一个新间隔再检查。运行中到期时若离线，恢复联网后补查。关闭自动同步会一并暂停启动检查，仍会即时保存到本机。需要马上换机时，在原 Mac 点「手动更新」，再到另一台 Mac 更新一次。
+默认启动时检查远端。间隔尚未到期时只拉取更新，保留未上传的本机修改。在「高级设置」关闭启动检查后，若已错过上次到期时间，会等一个新间隔再检查。运行中到期时若离线，恢复联网后补查。关闭自动同步会一并暂停启动检查，仍会即时保存到本机。需要马上换机时，在原 Mac 点「立即同步」，再到另一台 Mac 更新一次。
 
 ### GitHub App 配置
 
-内置同步应用只使用 Contents 读写和 Metadata 只读权限。按 [GitHub 设备授权流程](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token) 登录后，心迹会将凭据保存到 macOS 钥匙串，在同步时[自动刷新](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)。客户端无需保存 GitHub App 私钥或 Client Secret。授权被撤销或刷新凭据过期时需重新登录。
+同步应用申请 Contents 读写、Metadata 只读，以及[创建私有仓库](https://docs.github.com/en/rest/repos/repos#create-a-repository-for-the-authenticated-user)所需的 Administration 读写权限。管理权限同时涵盖删除仓库和管理协作者等操作，心迹只用它建库。已安装的用户可在 [GitHub 安装设置](https://github.com/settings/installations) 中审核新权限。已有私有仓库的日常同步不需要管理权限。
 
-尚未绑定的客户端可选「新建私有仓库」。[个人账户建库接口](https://docs.github.com/en/rest/repos/repos#create-a-repository-for-the-authenticated-user) 需要 Administration 写权限，因此建库入口使用单独注册的 GitHub App。建库应用需启用 Device Flow 并完成安装。可在「设置建库应用」中填写该应用公开的 Client ID 和网址简称，也可在构建时设置 `RILI_CREATE_CLIENT_ID`、`RILI_CREATE_APP_SLUG`。建库操作在显示账户和仓库名后再次确认，建库凭据只保留在本次操作的内存中。建库后请将同步应用安装到新仓库，再通过同步应用登录。没有建库应用时，也可自行在 GitHub 创建私有仓库后连接。
+按 [GitHub 设备授权流程](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token) 登录后，心迹会将凭据保存到 macOS 钥匙串，在同步时[自动刷新](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)。客户端无需保存 GitHub App 私钥或 Client Secret。授权被撤销或刷新凭据过期时需重新登录。
+
+如需自行限定权限，可在「高级设置 → 使用已有访问令牌」中使用仅对专用私有仓库授予 Contents 读写权限的[细粒度访问令牌](https://github.com/settings/personal-access-tokens/new)。开发者仍可通过「高级设置 → 新建私有仓库」使用独立的建库应用，普通用户无需注册应用或填写 Client ID。
 
 内容仓库按公历日期保存 UTF-8 Markdown，如 `2026/12/10.md`。断网时可继续写，联网后自动补传。两台设备改到同一天的同一行时，点「查看冲突」选用或合并两份文字。仓库等待授权、令牌过期或网络异常时，本机草稿保留。
 

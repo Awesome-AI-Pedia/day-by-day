@@ -21,7 +21,7 @@ export function syncSettings(now,onChange) {
     $('sync-startup').checked = schedule.startup;
     $('sync-options').hidden = !schedule.enabled;
     select.value = presets.includes(schedule.minutes) ? String(schedule.minutes) : 'custom';
-    $('sync-custom').hidden = select.value !== 'custom';
+    $('sync-custom').hidden = !schedule.enabled || select.value !== 'custom';
     custom.value = String(schedule.minutes);
   }
   function change(update,restart = true) {

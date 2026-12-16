@@ -1,5 +1,5 @@
 import {githubLogin} from './github-login.mjs';
-import {syncSettings,duration} from './sync-settings.mjs';
+import {syncSettings} from './sync-settings.mjs';
 import {metadata} from './book-store.mjs';
 import {holidayFor, hasHolidayYear} from './holidays.mjs';
 import {setCalendarSeason} from './seasons.mjs';
@@ -267,24 +267,24 @@ async function runSync(pullOnly = false) {
 }
 let statusAction = '';
 function updateStatus() {
-  const linked = snapshot.repo && !snapshot.signedOut;
+  const linked = Boolean(snapshot.repo && !snapshot.signedOut && !blockedAuth);
   $('account-action').disabled = $('manage-sync').disabled = !loaded || syncing;
-  $('account-action').textContent = linked ? '退出登录' : '登录 GitHub';
-  $('account-state').textContent = !loaded ? 'GitHub' : snapshot.signedOut ? 'GitHub · 已退出登录'
-    : !linked ? 'GitHub · 未登录' : blockedAuth ? 'GitHub · 需要重新授权' : 'GitHub · 已连接';
-  $('sync-repository').textContent = snapshot.repo || (loaded ? '连接私有仓库，在多台 Mac 间同步' : '正在读取仓库');
+  $('account-action').hidden = linked;
+  $('account-action').textContent = snapshot.repo ? '重新登录 GitHub' : '使用 GitHub 登录并开启同步';
+  $('account-state').textContent = linked ? 'GitHub · 已连接' : '云端同步';
+  $('sync-connected').hidden = !linked;
   const manualSync = $('manual-sync');
   manualSync.disabled = !loaded || !snapshot.repo || syncing || !navigator.onLine;
-  manualSync.textContent = syncing ? '正在同步…' : snapshot.signedOut ? '重新登录' : '手动更新';
+  manualSync.textContent = syncing ? '正在同步…' : '立即同步';
   let scheduleText;
-  const frequency = '每 ' + duration(schedule.minutes) + '检查，有修改才同步';
   if (!loaded) scheduleText = '正在读取同步状态';
   else if (snapshot.signedOut) scheduleText = '已退出登录，本机数据保留';
   else if (syncing) scheduleText = '正在与 GitHub 同步…';
-  else if (!schedule.enabled) scheduleText = '自动同步已关闭';
-  else if (!snapshot.repo) scheduleText = '连接仓库后，' + frequency;
+  else if (!snapshot.repo) scheduleText = '当前仅存本机。登录后，计划和笔记将同步到私有仓库。';
+  else if (blockedAuth) scheduleText = '授权已失效，请重新登录。';
   else if (!navigator.onLine) scheduleText = '离线保存中，联网后检查到期任务';
-  else scheduleText = frequency + (lastSyncAt ? ' · 上次检查 ' + formatSyncTime(lastSyncAt) : '');
+  else if (lastSyncAt) scheduleText = '上次同步检查 · ' + formatSyncTime(lastSyncAt);
+  else scheduleText = schedule.enabled ? '有修改时才上传' : '自动同步已关闭';
   $('sync-schedule').textContent = scheduleText;
   showError($('sync-error'), lastSyncError && !syncing ? lastSyncError.replace(/^AUTH_REQUIRED[:：]?\s*/, '') : '');
   let label, action = '', button = '', state = 'neutral';
@@ -719,7 +719,7 @@ async function connected(signedOut = false) {
   if (await refresh() && !signedOut) { scheduleReady = true; void runSync(); }
 }
 const login = githubLogin({invoke, connected, busy: value => { connecting = value; }});
-function openConnection(exit = false) {
+function openConnection(quick = false) {
   if (!loaded || syncing || connecting) return;
   finishEditor();
   $('repository').value = snapshot.repo || snapshot.suggestedRepo || '';
@@ -728,7 +728,7 @@ function openConnection(exit = false) {
   $('connect-submit').textContent = snapshot.repo ? '更新凭据' : '连接仓库';
   showError($('connect-error'), '');
   $('connection').showModal();
-  login.open(snapshot, exit);
+  login.open(snapshot, quick);
 }
 $('connect-form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -828,7 +828,7 @@ $('settings').addEventListener('click', () => afterComposition(() => {
   $('preferences').showModal();
   $('preferences').scrollTop = 0;
 }));
-$('account-action').addEventListener('click', () => openConnection(Boolean(snapshot.repo && !snapshot.signedOut)));
+$('account-action').addEventListener('click', () => openConnection(true));
 $('manage-sync').addEventListener('click', () => openConnection());
 $('manual-sync').addEventListener('click', () => {
   if (!loaded || !snapshot.repo || syncing || !navigator.onLine) return;

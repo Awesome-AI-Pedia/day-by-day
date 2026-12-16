@@ -5,13 +5,17 @@ const creatorKey = 'rili.github.creator';
 
 export function githubLogin({invoke,connected,busy}) {
   let session, timer, configured, config = {}, bound, creating = false, preferred = '';
+  let quick = false, waiting = false, checking = false;
   const call = (action,fields = {},id = session) => invoke('github_account',{id,request:{action,...fields}});
   const current = id => dialog.open && session === id;
   function reset() {
     clearTimeout(timer);
+    waiting = false;
     if (session) void call('cancel').catch(()=>{});
     session = crypto.randomUUID();
     $('code').textContent = '';
+    $('copy').disabled = true;
+    $('copy').textContent = '复制代码';
     $('repo').replaceChildren();
     $('client').value = '';
     $('slug').value = '';
@@ -24,9 +28,9 @@ export function githubLogin({invoke,connected,busy}) {
   }
   function page(name) {
     const exiting = name === 'exit';
-    document.getElementById('connect-title').textContent = exiting ? '退出 GitHub 登录？' : '同步设置';
-    document.getElementById('account-summary').hidden = exiting;
-    for (const step of ['home','setup','code-step','create','repos','exit']) $(step).hidden = step !== name;
+    document.getElementById('connect-title').textContent = exiting ? '退出 GitHub 登录？' : quick ? '开启云端同步' : '同步高级设置';
+    document.getElementById('account-summary').hidden = name !== 'home';
+    for (const step of ['home','setup','code-step','create','repos','exit','quick']) $(step).hidden = step !== name;
     $('manual').hidden = name !== 'home';
     $('manual').open = false;
     $('back').hidden = name === 'home' || exiting;
@@ -36,6 +40,7 @@ export function githubLogin({invoke,connected,busy}) {
   }
   function home() {
     reset();
+    quick = false;
     creating = false;
     page('home');
     $('signin').focus();
@@ -104,6 +109,58 @@ export function githubLogin({invoke,connected,busy}) {
     } finally { if (current(id)) $('refresh').disabled = false; }
   }
   $('repo').onchange = () => { $('bind').disabled = !$('repo').value; };
+  async function allow() {
+    waiting = true;
+    try { await call('install',{slug:config.slug}); }
+    catch (e) { waiting = false; throw e; }
+  }
+  async function connectDefault(id, launch = false) {
+    if (!current(id) || checking) return;
+    waiting = false;
+    checking = true;
+    page('quick');
+    $('quick').hidden = true;
+    $('back').disabled = true;
+    busy(true);
+    message(bound ? '正在连接原来的私有仓库…' : '正在查找或创建你的私有仓库…');
+    try {
+      const {repo,install} = await call('quick');
+      if (!current(id)) return;
+      if (install) {
+        message();
+        $('quick').hidden = false;
+        $('choose').hidden = !!bound;
+        $('instructions').textContent = bound
+          ? '请在 GitHub 允许 Day-by-Day for Mac 访问原仓库 '+install+'。返回心迹后会自动继续。'
+          : '请在个人账户安装 Day-by-Day for Mac。已有 '+install+' 时，只选这个私有仓库。没有时，请确认建库权限。返回心迹后会自动继续。';
+        if (launch) await allow();
+        return;
+      }
+      if (!repo || (bound && repo.toLowerCase() !== bound.toLowerCase())) throw Error('无法确认同步仓库');
+      message('正在验证私有仓库并开启同步…');
+      await call('bind',{repo});
+      if (current(id)) await connected();
+    } catch (e) {
+      if (current(id)) {
+        $('quick').hidden = false;
+        $('choose').hidden = !!bound;
+        $('instructions').textContent = '未完成连接，本机内容已保留。可检查授权后重试。';
+      }
+      throw e;
+    } finally {
+      checking = false;
+      $('back').disabled = false;
+      busy(false);
+    }
+  }
+  const recheck = task(id=>connectDefault(id));
+  $('allow').onclick = task(allow);
+  $('recheck').onclick = recheck;
+  $('choose').onclick = task(id=>{
+    waiting = quick = false;
+    return list(id);
+  });
+  window.addEventListener('focus',()=>{ if (waiting && dialog.open && !$('quick').hidden) void recheck(); });
   function poll(wait,id) {
     timer = setTimeout(task(async () => {
       if (!current(id)) return;
@@ -111,6 +168,7 @@ export function githubLogin({invoke,connected,busy}) {
       if (!current(id)) return;
       if (!result.ready) return poll(result.wait,id);
       $('code').textContent = '';
+      if (quick) return connectDefault(id,true);
       if (!creating) return list(id);
       const {owner} = await call('owner');
       if (!current(id)) return;
@@ -141,8 +199,11 @@ export function githubLogin({invoke,connected,busy}) {
       const response = await call('start',{client,create});
       if (!current(id)) { void call('cancel',{},id).catch(()=>{}); return; }
       $('code').textContent = response.code;
+      $('copy').disabled = false;
       $('open').disabled = false;
-      message(create ? '请核对建库应用的名称和管理权限。' : '请确认授权给 Day-by-Day for Mac。');
+      message(create ? '请核对建库应用的名称和管理权限。' : quick && !bound
+        ? '请确认授权给 Day-by-Day for Mac。心迹会使用或创建你个人账户下的私有仓库 day-by-day-content，并同步本机内容。'
+        : '请确认授权给 Day-by-Day for Mac。');
       poll(response.wait,id);
       await call('open_device');
     } catch (e) {
@@ -162,6 +223,17 @@ export function githubLogin({invoke,connected,busy}) {
     $('name').readOnly = false;
   }
   $('register').onclick = task(()=>call('register'));
+  $('copy').onclick = async () => {
+    const id = session;
+    try {
+      await navigator.clipboard.writeText($('code').textContent);
+      if (current(id)) $('copy').textContent = '已复制';
+    } catch {
+      if (!current(id)) return;
+      window.getSelection().selectAllChildren($('code'));
+      $('copy').textContent = '按 ⌘C 复制';
+    }
+  };
   $('signin').onclick = task(()=>begin(false));
   $('back').onclick = home;
   $('open').onclick = task(()=>call('open_device'));
@@ -191,21 +263,25 @@ export function githubLogin({invoke,connected,busy}) {
     message('已创建 '+preferred+'。请用同步应用登录，并为新仓库授予 Contents 读写权限。');
   });
   dialog.addEventListener('close',()=>{ if (!dialog.open) reset(); });
-  return {open(snapshot, exit = false) {
+  return {open(snapshot, direct = false) {
     bound = snapshot.repo;
     preferred = bound || '';
     document.getElementById('account-summary').textContent = bound
       ? (snapshot.signedOut ? '已退出登录，保留仓库 ' : '当前仓库 ')+bound+'。重新连接仅限此仓库。'
-      : '首次使用，请先将 Day-by-Day for Mac 安装到专用私有仓库，再登录 GitHub。';
+      : '如需改用已有的私有仓库，请手动选择。连接后，本机内容也会参与同步。';
     $('new').hidden = !!bound;
     $('logout').hidden = !bound || !!snapshot.signedOut;
-    if (exit && !$('logout').hidden) {
-      reset();
-      page('exit');
-      return;
-    }
+    $('signin').textContent = bound ? '重新授权原仓库' : '手动选择同步仓库';
+    document.getElementById('startup-row').hidden = !bound;
     home();
     const id = session;
+    config = {};
     configured = call('config').then(c=>{if(current(id)) config = c || {};}).catch(()=>{});
+    if (direct) {
+      quick = true;
+      page('code-step');
+      $('open').disabled = true;
+      void task(()=>begin(false))();
+    }
   }};
 }

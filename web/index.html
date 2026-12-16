@@ -60,13 +60,31 @@
   <dialog id="preferences" aria-labelledby="preferences-title">
     <div class="panel settings-panel">
       <header><h2 id="preferences-title">设置</h2><button class="dismiss" data-close aria-label="关闭设置" autofocus></button></header>
-      <div class="setting-row github-account">
-        <div class="setting-copy">
-          <strong id="account-state" role="status">GitHub</strong>
-          <small id="sync-repository"></small>
+      <section class="setting-section sync-preference" aria-labelledby="account-state">
+        <div class="setting-row">
+          <strong id="account-state" role="status">云端同步</strong>
+          <button id="manage-sync" class="link" aria-haspopup="dialog" disabled>高级设置</button>
         </div>
-        <button type="button" id="account-action" class="picture-button" aria-haspopup="dialog" disabled>登录 GitHub</button>
-      </div>
+        <small id="sync-schedule"></small>
+        <button type="button" id="account-action" class="picture-button" aria-haspopup="dialog" disabled>使用 GitHub 登录并开启同步</button>
+        <div id="sync-connected" hidden>
+          <div class="setting-row">
+            <label for="sync-auto">自动同步</label>
+            <div id="sync-options">
+              <select aria-label="同步间隔" id="sync-interval"></select>
+            </div>
+            <input id="sync-auto" class="switch" type="checkbox" role="switch" checked>
+          </div>
+          <div class="setting-row effect-row" id="sync-custom" hidden>
+            <label for="sync-minutes">自定义分钟数</label>
+            <input type="number" id="sync-minutes" min="1" step="1" required>
+            <button id="sync-apply" class="picture-button">应用</button>
+          </div>
+          <button id="manual-sync" class="picture-button" disabled>立即同步</button>
+        </div>
+        <p class="error" id="schedule-error" role="alert" hidden>无法记住同步设置，本次运行仍然生效。</p>
+        <p id="sync-error" class="error" role="alert" hidden></p>
+      </section>
       <section class="setting-section" aria-labelledby="appearance-title">
         <h3 id="appearance-title">外观</h3>
         <div class="setting-row">
@@ -129,33 +147,7 @@
           <select id="lock-delay"><option value="1">1 分钟</option><option value="5" selected>5 分钟</option><option value="15">15 分钟</option></select>
         </div>
       </section>
-      <section class="setting-section sync-preference" aria-labelledby="sync-title">
-        <h3 id="sync-title">同步<button id="manage-sync" class="link" aria-haspopup="dialog">管理仓库与授权</button></h3>
-        <div class="setting-row">
-          <label class="setting-copy" for="sync-auto">自动同步<small>仅这台 Mac，关闭后仍可手动更新。</small></label>
-          <input id="sync-auto" class="switch" type="checkbox" role="switch" checked>
-        </div>
-        <div id="sync-options">
-          <div class="setting-row effect-row">
-            <label for="sync-interval">检查间隔</label><select id="sync-interval"></select>
-          </div>
-          <div class="setting-row effect-row" id="sync-custom" hidden>
-            <label for="sync-minutes">自定义分钟数</label>
-            <input type="number" id="sync-minutes" min="1" step="1" required>
-            <button id="sync-apply" class="picture-button">应用</button>
-          </div>
-          <div class="setting-row">
-            <label class="setting-copy" for="sync-startup">启动时检查远端<small>间隔未到时只下载更新，保留本机草稿。</small></label>
-            <input id="sync-startup" class="switch" type="checkbox" role="switch" checked>
-          </div>
-        </div>
-        <p class="error" id="schedule-error" role="alert" hidden>无法记住同步设置，本次运行仍然生效。</p>
-        <div class="setting-row">
-          <div class="setting-copy"><small id="sync-schedule"></small></div>
-          <button id="manual-sync" class="picture-button" disabled>手动更新</button>
-        </div>
-        <p id="sync-error" class="error" role="alert" hidden></p>
-      </section>
+
       <section class="setting-section">
         <h3>本机备份</h3>
         <div class="setting-row">
@@ -176,7 +168,11 @@
       <header><h2 id="connect-title">同步设置</h2><button type="button" class="dismiss" data-close aria-label="关闭"></button></header>
       <p id="account-summary"></p>
       <div id="github-home">
-        <button type="button" id="github-signin" class="github-main">使用 GitHub 登录</button>
+        <div class="setting-row settings-panel" id="startup-row">
+          <label class="setting-copy" for="sync-startup">启动时检查云端内容<small>间隔未到时只下载更新，保留本机草稿。</small></label>
+          <input id="sync-startup" class="switch" type="checkbox" role="switch" checked>
+        </div>
+        <button type="button" id="github-signin" class="github-main">手动选择同步仓库</button>
         <div class="github-links">
           <button type="button" id="github-new" class="link">新建私有仓库</button>
           <button type="button" id="github-logout" class="link">退出登录</button>
@@ -194,7 +190,15 @@
       <div id="github-code-step" hidden>
         <p>在 GitHub 输入下方一次性代码，核对应用名称后授权。请勿将代码发给他人。</p>
         <output id="github-code"></output>
-        <div class="github-links"><button class="link" id="github-open">打开 GitHub 授权页</button><small>等待授权…</small></div>
+        <div class="github-links"><button class="link" id="github-copy">复制代码</button><button class="link" id="github-open">打开 GitHub 授权页</button></div>
+      </div>
+      <div id="github-quick" hidden>
+        <p id="github-instructions"></p>
+        <button type="button" id="github-allow" class="github-main">前往 GitHub 授权</button>
+        <div class="github-links">
+          <button type="button" id="github-recheck" class="link">已授权，重新检查</button>
+          <button type="button" id="github-choose" class="link">选择其他仓库</button>
+        </div>
       </div>
       <div id="github-repos" hidden>
         <label for="github-repo">选择专用私有仓库</label>

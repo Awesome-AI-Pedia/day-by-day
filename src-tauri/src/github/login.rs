@@ -11,6 +11,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 const CLIENT_ID: &str = "Iv23lizVOTM5s28kPqsF";
 const SLUG: &str = "day-by-day-for-mac";
+const DEFAULT_REPO: &str = "day-by-day-content";
 const LOGIN: &str = "https://github.com/login";
 const API: &str = "https://api.github.com";
 const VERIFY: &str = "https://github.com/login/device";
@@ -223,9 +224,15 @@ fn pages(client: &Client, token: &str, route: &str, key: &str) -> Result<Vec<Val
     }
     Ok(result)
 }
-fn list(token: &str, base: &str, bound: Option<String>) -> Result<Value> {
+fn repositories(
+    token: &str,
+    base: &str,
+    bound: Option<&str>,
+    owner: Option<&str>,
+) -> Result<(Vec<String>, bool)> {
     let client = http()?;
     let mut repos = vec![];
+    let mut can_create = false;
     for installation in pages(
         &client,
         token,
@@ -239,6 +246,15 @@ fn list(token: &str, base: &str, bound: Option<String>) -> Result<Value> {
             || !installation["suspended_at"].is_null()
         {
             continue;
+        }
+        if let Some(owner) = owner {
+            if !installation["account"]["login"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(owner))
+            {
+                continue;
+            }
+            can_create |= installation["permissions"]["administration"] == "write";
         }
         for repo in pages(
             &client,
@@ -263,7 +279,43 @@ fn list(token: &str, base: &str, bound: Option<String>) -> Result<Value> {
     }
     repos.sort();
     repos.dedup();
+    Ok((repos, can_create))
+}
+fn list(token: &str, base: &str, bound: Option<String>) -> Result<Value> {
+    let (repos, _) = repositories(token, base, bound.as_deref(), None)?;
     Ok(json!({"repos":repos}))
+}
+
+// The quick path only uses this Mac's binding or the signed-in user's own
+// dedicated repository. Never select a different accessible repo by position.
+fn quick_target(token: &str, base: &str, bound: Option<String>) -> Result<Value> {
+    if let Some(repo) = bound {
+        let (repos, _) = repositories(token, base, Some(&repo), None)?;
+        return Ok(if repos.is_empty() {
+            json!({"install":repo})
+        } else {
+            json!({"repo":repo})
+        });
+    }
+    let user = api(&http()?, token, &format!("{base}/user"))?;
+    let owner = user["login"].as_str().context("未能确认 GitHub 账户")?;
+    let target = format!("{owner}/{DEFAULT_REPO}");
+    validate_repo(&target)?;
+    let (repos, can_create) = repositories(token, base, Some(&target), Some(owner))?;
+    if !repos.is_empty() {
+        return Ok(json!({"repo":target}));
+    }
+    if !can_create {
+        return Ok(json!({"install":target}));
+    }
+    let result = create_repo(token, base, DEFAULT_REPO)?;
+    ensure!(
+        result["repo"]
+            .as_str()
+            .is_some_and(|r| r.eq_ignore_ascii_case(&target)),
+        "新仓库与登录账户不符，已停止同步"
+    );
+    Ok(result)
 }
 fn create_repo(token: &str, base: &str, name: &str) -> Result<Value> {
     validate_repo(&format!("me/{name}"))?;
@@ -273,8 +325,12 @@ fn create_repo(token: &str, base: &str, name: &str) -> Result<Value> {
         .json(&json!({"name":name,"private":true}))
         .send()?;
     match response.status() {
-        StatusCode::FORBIDDEN => bail!("建库需要独立的 GitHub App 拥有 Administration 写权限"),
-        StatusCode::UNPROCESSABLE_ENTITY => bail!("仓库名不可用，请检查是否已创建同名仓库"),
+        StatusCode::FORBIDDEN => {
+            bail!("请在 GitHub 确认仓库管理写权限（Administration），然后重试")
+        }
+        StatusCode::UNPROCESSABLE_ENTITY => {
+            bail!("仓库名不可用。若已有同名仓库，请确认它是私有的，并为心迹授权。")
+        }
         StatusCode::CREATED => {}
         _ => bail!(
             "创建结果未确认，请先在 GitHub 检查仓库（HTTP {}）",
@@ -306,6 +362,7 @@ pub enum Action {
     Owner,
     Install { slug: String },
     Poll,
+    Quick,
     List,
     Bind { repo: String },
     Create { name: String },
@@ -399,6 +456,11 @@ fn account(state: &Calendar, id: String, action: Action) -> Result<Value> {
         Action::List if !s.create => {
             let bound = lock(&state.store)?.repo()?;
             return list(&grant.token, API, bound);
+        }
+        Action::Quick if !s.create => {
+            let _serial = lock(&state.network)?;
+            let bound = lock(&state.store)?.repo()?;
+            return quick_target(&grant.token, API, bound);
         }
         Action::Bind { repo } if !s.create => {
             let _serial = lock(&state.network)?;
@@ -582,6 +644,83 @@ mod tests {
             .line
             .contains("/user/installations/2/repositories?per_page=100&page=1"));
         assert!(requests.iter().all(|r| r.auth == "Bearer fixture"));
+        Ok(())
+    }
+
+    #[test]
+    fn quick_sync_only_creates_personal_private_repo_with_approved_permissions() -> Result<()> {
+        let user = json!({"login":"me"});
+        let admin = json!({"id":2,"account":{"login":"me"},"permissions":{"contents":"write","administration":"write"}});
+        let other = json!({"id":1,"account":{"login":"someone-else"},"permissions":{"contents":"write","administration":"write"}});
+        let (server, log) = fixture(vec![
+            (200, user.clone()),
+            (200, json!({"installations":[other]})),
+            (200, user.clone()),
+            (
+                200,
+                json!({"installations":[{"id":2,"account":{"login":"me"},"permissions":{"contents":"write"}}]}),
+            ),
+            (200, json!({"repositories":[]})),
+            (200, user),
+            (200, json!({"installations":[admin]})),
+            (
+                200,
+                json!({"repositories":[{"full_name":"me/other","private":true}]}),
+            ),
+            (
+                201,
+                json!({"full_name":"me/day-by-day-content","private":true}),
+            ),
+        ]);
+        for _ in 0..2 {
+            assert_eq!(
+                quick_target("fixture", &server.repo_url, None)?,
+                json!({"install":"me/day-by-day-content"})
+            );
+        }
+        assert_eq!(
+            quick_target("fixture", &server.repo_url, None)?,
+            json!({"repo":"me/day-by-day-content"})
+        );
+        let requests = log.join().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.line.starts_with("POST"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            requests.last().unwrap().body,
+            json!({"name":"day-by-day-content","private":true})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn quick_sync_respects_binding_and_reuses_existing_repo_without_admin() -> Result<()> {
+        let installed = json!({"installations":[{"id":2,"account":{"login":"me"},"permissions":{"contents":"write"}}]});
+        let repos = json!({"repositories":[{"full_name":"me/day-by-day-content","private":true}]});
+        let (server, log) = fixture(vec![
+            (200, installed.clone()),
+            (200, repos.clone()),
+            (200, json!({"login":"me"})),
+            (200, installed),
+            (200, repos),
+        ]);
+        assert_eq!(
+            quick_target("fixture", &server.repo_url, Some("me/old".into()))?,
+            json!({"install":"me/old"})
+        );
+        assert_eq!(
+            quick_target("fixture", &server.repo_url, None)?,
+            json!({"repo":"me/day-by-day-content"})
+        );
+        assert!(log
+            .join()
+            .unwrap()
+            .iter()
+            .all(|r| r.line.starts_with("GET")));
         Ok(())
     }
 
