@@ -3,6 +3,7 @@ import {ask, choose} from './book-ui.mjs';
 export function vaultControls({store, invoke, beforeCreate, onLock, report}) {
   let busy = false;
   let lastActivity = Date.now();
+  const lockDelay = document.getElementById('lock-delay');
   const touch = () => { lastActivity = Date.now(); };
   for (const name of ['pointerdown','keydown','wheel','input']) {
     window.addEventListener(name, touch, {capture:true, passive:true});
@@ -24,7 +25,8 @@ export function vaultControls({store, invoke, beforeCreate, onLock, report}) {
     }
   }
   function check() {
-    if (Date.now() - lastActivity >= Number(localStorage.getItem('lock-delay') || 5) * 60000) void lock();
+    const minutes = Number(lockDelay.value);
+    if (minutes > 0 && Date.now() - lastActivity >= minutes * 60_000) void lock();
   }
   setInterval(check, 5000);
   window.addEventListener('focus',check);

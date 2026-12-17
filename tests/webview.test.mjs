@@ -883,7 +883,14 @@ const notebookFixture = bootstrap + `
 
 test('记事本三栏和卡片、日期关联、搜索、锁定与重新打开', {skip: !available, timeout:30000}, async t => {
   const {evaluate, command, until, url} = await browser(t);
-  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture});
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture+`
+    window.idleClock=Date.now();
+    Date.now=()=>idleClock;
+    window.idle=(milliseconds)=>{
+      idleClock+=milliseconds;
+      window.dispatchEvent(new Event('focus'));
+    };
+  `});
   await command('Page.navigate',{url});
   await until("window.fixture?.calls.some(c => c.name === 'snapshot')");
   await evaluate("click('#view-book')");
@@ -929,6 +936,9 @@ test('记事本三栏和卡片、日期关联、搜索、锁定与重新打开',
   assert.equal(await evaluate("!!q('.finder-row small')"),false);
   await evaluate("key('Escape')");
   await until("!q('.finder')");
+  assert.equal(await evaluate("q('#lock-delay').selectedOptions[0].textContent"),'永久不上锁');
+  await evaluate("idle(48*60*60*1000)");
+  assert.equal(await evaluate("!!q('[title=立即上锁]')"),true);
   await evaluate("click('[title=立即上锁]')");
   await until("!q('[title=立即上锁]') && !q('#book').textContent.includes('不可见内容')");
   await evaluate("click('#global-search')");
@@ -945,6 +955,13 @@ test('记事本三栏和卡片、日期关联、搜索、锁定与重新打开',
   assert.equal(await evaluate("q('#book').textContent.includes('绝不出现在摘要')"),false);
   await evaluate("click('.bk-private')");
   await until("q('.bk-title')?.value === '不可见内容'");
+  await evaluate("q('#lock-delay').value='1';q('#lock-delay').dispatchEvent(new Event('change'));idle(59_999)");
+  assert.equal(await evaluate("!!q('[title=立即上锁]')"),true);
+  await evaluate("idle(1)");
+  await until("!q('[title=立即上锁]') && !q('#book').textContent.includes('不可见内容')");
+  await command('Page.reload');
+  await until("window.fixture?.calls.some(c=>c.name==='snapshot')");
+  assert.equal(await evaluate("q('#lock-delay').value"),'1');
 });
 
 test('自动检查间隔两小时，空检查不传正文，离线恢复合并触发，笔记停笔不单独上传', {skip: !available, timeout: 25000}, async t => {

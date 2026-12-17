@@ -1227,8 +1227,10 @@ async function shortcut() {
 }
 $('jot-shortcut').value = localStorage.getItem('jot-shortcut') || '1';
 $('jot-shortcut').onchange = shortcut;
-$('lock-delay').value = localStorage.getItem('lock-delay') || '5';
-$('lock-delay').onchange = () => localStorage.setItem('lock-delay', $('lock-delay').value);
+const lockDelay = $('lock-delay');
+const savedLockDelay = localStorage.getItem('lock-delay');
+if ([...lockDelay.options].some(option => option.value === savedLockDelay)) lockDelay.value = savedLockDelay;
+lockDelay.onchange = () => localStorage.setItem('lock-delay', lockDelay.value);
 async function configurePanel() {
   const enabled = $('menu-panel').checked;
   const shortcut = Number($('search-shortcut').value);
