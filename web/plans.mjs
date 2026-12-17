@@ -1,13 +1,27 @@
 import {stepDay,stepMonth} from './calendar.mjs';
 import {movePlans,plan,repeatDates,repeatLine,unfinished} from './plan-lines.mjs';
+import {details,scheduleLine} from './schedule.mjs';
+import {scheduleFields} from './quick-plan.mjs';
+import {authorizePlans} from './plan-reminders.mjs';
 
 const $=id=>document.getElementById(id);
 const lines=body=>body.split(/\r\n?|\n/);
 const dialog=$('plan-actions');
 const error=$('plan-error');
 
-export function planActions({invoke,prepare,refresh,today,month,turn,ready}) {
+export function planActions({invoke,prepare,refresh,today,month,turn,ready,activate}) {
   let selected, busy=false, undo, noticeTimer, drag, edgeTimer;
+  const timing=scheduleFields($('schedule-options').querySelector('.schedule-fields'),false);
+  function loadTiming() {
+    const {date,body,index}=selected;
+    const {time,days,remind}=details(lines(body)[index]);
+    timing.set({date,end:stepDay(date,days-1),time,remind});
+  }
+  $('plan-origin').onclick=()=>{
+    if (busy) return;
+    dialog.close();
+    activate(selected.date);
+  };
   const notice=(text,edits)=>{
     undo=edits;
     $('plan-message').textContent=text;
@@ -17,11 +31,13 @@ export function planActions({invoke,prepare,refresh,today,month,turn,ready}) {
     noticeTimer=setTimeout(()=>{$('plan-notice').hidden=true;undo=null;},8500);
   };
   function mode() {
-    const repeat=$('plan-mode').value==='repeat';
-    $('plan-count').disabled=!repeat; $('plan-target').disabled=repeat;
-    $('move-options').hidden=repeat;
+    const action=$('plan-mode').value;
+    const repeat=action==='repeat';
+    $('plan-count').disabled=!repeat; $('plan-target').disabled=action!=='move';
+    $('move-options').hidden=action!=='move';
+    $('schedule-options').hidden=$('schedule-options').disabled=action!=='schedule';
     $('repeat-options').hidden=!repeat;
-    $('plan-apply').textContent=repeat?'生成计划':'移动计划';
+    $('plan-apply').textContent=repeat?'生成计划':action==='schedule'?'保存安排':'移动计划';
     error.textContent='';
     $('plan-apply').disabled=false;
     if (!repeat) return;
@@ -33,7 +49,7 @@ export function planActions({invoke,prepare,refresh,today,month,turn,ready}) {
       $('plan-apply').disabled=true;
     }
   }
-  function open(source) {
+  function open(source,action='move') {
     if (busy || !ready()) return;
     selected=source;
     const choices=$('plan-line');
@@ -46,8 +62,9 @@ export function planActions({invoke,prepare,refresh,today,month,turn,ready}) {
     $('plan-choices').hidden=choices.length<2;
     $('plan-caption').hidden=choices.length>1;
     $('plan-caption').textContent=choices.selectedOptions[0]?.text || '';
-    choices.onchange=()=>{selected={...source,index:Number(choices.value)};};
-    $('plan-mode').value='move';
+    choices.onchange=()=>{selected={...source,index:Number(choices.value)};loadTiming();};
+    loadTiming();
+    $('plan-mode').value=action;
     $('plan-target').value=stepDay(source.date,1);
     $('plan-period').value='weekly';
     $('plan-count').value='4';
@@ -104,6 +121,17 @@ export function planActions({invoke,prepare,refresh,today,month,turn,ready}) {
     event.preventDefault();
     if ($('plan-mode').value==='move') return void move(selected,$('plan-target').value);
     const {date,body,index}=selected;
+    if ($('plan-mode').value==='schedule') {
+      const fields=timing.value();
+      return void run(async()=>{
+        const rows=lines(body);
+        if (fields.remind && details(rows[index]).done) throw Error('已完成的计划无需提醒，请先取消完成');
+        rows[index]=scheduleLine(rows[index],fields);
+        if (fields.remind) await authorizePlans(invoke);
+        const next=rows.join(body.match(/\r\n?|\n/)?.[0]||'\n');
+        return {edits:next===body?[]:[{date,before:body,body:next}],message:'已保存安排'};
+      });
+    }
     const kind=$('plan-period').value, count=$('plan-count').valueAsNumber;
     void run(async()=>{
       const dates=repeatDates(date,kind,count);
@@ -178,8 +206,8 @@ export function planActions({invoke,prepare,refresh,today,month,turn,ready}) {
   function attach(line,source) {
     const handle=document.createElement('button');
     handle.className='plan-grip';
-    handle.title='拖动改期 · 点按移动或重复';
-    handle.setAttribute('aria-label','移动或重复计划');
+    handle.title='拖动改期 · 点按安排跨天、提醒或重复';
+    handle.setAttribute('aria-label','移动、安排提醒或重复计划');
     handle.setAttribute('aria-haspopup','dialog');
     handle.onpointerdown=e=>{
       if (e.button!==0 || drag || !ready() || busy) return;
@@ -193,5 +221,5 @@ export function planActions({invoke,prepare,refresh,today,month,turn,ready}) {
     line.oncontextmenu=e=>{e.preventDefault();open(source);};
     line.append(handle);
   }
-  return {attach,carry,busy:()=>busy,dragging:()=>!!drag};
+  return {attach,carry,open,notice,busy:()=>busy,dragging:()=>!!drag};
 }

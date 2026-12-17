@@ -1,5 +1,6 @@
 import {localDate,stepDay,stepMonth} from './calendar.mjs';
 import {noteLine,toggleNoteTask} from './note-format.mjs';
+import {details} from './schedule.mjs';
 
 const split = body => body.split(/\r\n?|\n/);
 const newline = body => body.match(/\r\n?|\n/)?.[0] || '\n';
@@ -8,14 +9,15 @@ export function plan(raw) {
   return {text:runs.map(r=>r.insert).join('').trim(),done:!!task && task[3] !== ' '};
 }
 
+function canCarry(line) {
+  const {title,done,days}=details(line);
+  return title && !done && days===1;
+}
 export function unfinished(body) {
-  return split(body).filter(line=>{
-    const {text,done}=plan(line);
-    return text && !done;
-  });
+  return split(body).filter(canCarry);
 }
 
-function append(body, lines) {
+export function append(body, lines) {
   const nl=newline(body);
   return body + (body && !/[\r\n]$/.test(body) ? nl : '') + lines.join(nl);
 }
@@ -24,7 +26,7 @@ export function movePlans(source, target, index) {
   const lines=split(source);
   const selected=index===undefined ? unfinished(source) : lines.slice(index,index+1);
   if (!selected.length || !plan(selected[0]).text) throw Error('没有可移动的计划');
-  const remaining=lines.filter((line,i)=>index===undefined ? !plan(line).text || plan(line).done : i!==index);
+  const remaining=lines.filter((line,i)=>index===undefined ? !canCarry(line) : i!==index);
   return {source:remaining.some(line=>line.trim()) ? remaining.join(newline(source)) : '',
           target:append(target,selected),count:selected.length};
 }

@@ -1,4 +1,7 @@
 import {planActions} from './plans.mjs';
+import {scheduleIndex,timing} from './schedule.mjs';
+import {todayAgenda} from './agenda.mjs';
+import {planReminders} from './plan-reminders.mjs';
 import {appUpdates} from './updates.mjs';
 import {githubLogin} from './github-login.mjs';
 import {syncSettings} from './sync-settings.mjs';
@@ -10,7 +13,7 @@ import {createAmbience, celebrateCompletion} from './ambience.mjs';
 import {mountYear} from './year.mjs';
 import {bindMonthWheel} from './month-wheel.mjs';
 import {createMonthTransition} from './month-transition.mjs';
-import {noteLine, previewText, toggleNoteTask} from './note-format.mjs';
+import {noteLine, previewText, skipPrefix, toggleNoteTask} from './note-format.mjs';
 import {mountNoteEditor} from './note-editor.mjs';
 import {dateKey, localDate, monthDays, stepDay, stepMonth, LocalWrites} from './calendar.mjs';
 
@@ -19,7 +22,7 @@ const appearance = initAppearance(createAmbience($('fireworks')));
 const pageTurn = createMonthTransition($('month-sheet'), $('days'), {
   getMonth: () => month,
   getToday: () => today,
-  getBody: date => bodyFor(date),
+  getBody: date => [...scheduled.continuing(date).map(item=>(item.done?'- [x] ':'')+item.title),bodyFor(date)].filter(Boolean).join('\n'),
   hasConflict: date => Boolean(records.get(date)?.conflict),
   getStyle: () => $('turn-style').value,
   getPaperPreset: () => $('turn-paper')?.value || 'calendar',
@@ -117,13 +120,23 @@ const writes = new LocalWrites(
   },
   updateStatus,
 );
+let scheduled=scheduleIndex([]);
+const reminders=planReminders(invoke,refresh);
+function preparePlans() {
+  pageTurn.cancel();
+  if (editor?.kind==='full') {editor.note.flush();commit(editor);}
+  else finishEditor();
+  return writes.settle();
+}
+const refreshPlans=async()=>{await refresh();void ensureBackup();};
 const plans=planActions({
   invoke, today:()=>today, month:()=>month, turn:switchMonth,
-  ready:()=>loaded && !editor?.composing && !connecting && !updates.installing(),
-  prepare:()=>{pageTurn.cancel();finishEditor();return writes.settle();},
-  refresh:async()=>{await refresh();void ensureBackup();}
+  ready:()=>loaded && !editor?.composing && !connecting && !updates.installing() && !agenda.busy(),
+  prepare:preparePlans,refresh:refreshPlans,
+  activate:date=>{$('agenda').close();$('full').close();activateDay(date);}
 });
-const updates=appUpdates({invoke,canInstall:()=>!syncing && !connecting && !plans.busy(),
+const agenda=todayAgenda({invoke,plans,today:()=>today,prepare:preparePlans,refresh:refreshPlans,activate:activateDay});
+const updates=appUpdates({invoke,canInstall:()=>!syncing && !connecting && !plans.busy() && !agenda.busy(),
   afterInstallAttempt:()=>maybeAutoSync()});
 function bodyFor(date) {
   return writes.draft(date) ?? acknowledged.get(date)?.body ?? records.get(date)?.body ?? '';
@@ -171,6 +184,10 @@ async function refresh() {
     snapshotWatermark = Math.max(snapshotWatermark, watermark);
     loaded = true;
     readError = false;
+    scheduled=scheduleIndex(data.scheduled??data.days);
+    if (editor?.kind==='full') $('full-spans').replaceChildren(...scheduled.continuing(editor.date).map(agenda.continuation));
+    reminders.update(scheduled.times);
+    void agenda.read();
     for (const cell of cells.values()) updateCell(cell);
     pageTurn.invalidateCache();
     if (requestedEdit && knownDates.has(requestedEdit.date)) {
@@ -359,7 +376,7 @@ function updateStatus() {
   $('hint').classList.toggle('coverage-note', !covered);
   let hint = view === 'year' ? '点击日期写计划' : '上下滚动翻月 · 点击日期写计划';
   if (editor) hint = 'Tab 后一天 · Shift + Tab 前一天';
-  else if (view==='month' && [...cells.values()].some(c=>c.body)) hint = '拖动手柄改期 · 右键重复计划 · 滚动翻月';
+  else if (view==='month' && [...cells.values()].some(c=>c.body)) hint = '拖动改期 · 右键安排提醒或重复 · 滚动翻月';
   $('hint').textContent = covered ? hint : '该年份仅标周末';
 }
 
@@ -419,9 +436,10 @@ function mountMonth() {
   $('days').replaceChildren(fragment);
   scheduleMeasure();
 }
-function renderPreview(cell, body) {
+function renderPreview(cell, body, continuations) {
   cell.body = body;
-  cell.preview.replaceChildren();
+  cell.continuations=continuations;
+  cell.preview.replaceChildren(...continuations.map(agenda.continuation));
   if (!body) return;
   let offset = 0, ordinal = 0;
   const fragment = document.createDocumentFragment();
@@ -448,8 +466,15 @@ function renderPreview(cell, body) {
     }
     const text = document.createElement('span');
     text.className = 'line-text';
-    text.dataset.start = offset;
-    previewText(text, runs);
+    const item=timing(plain,task);
+    const skip=item.days>1 ? item.prefix.length : 0;
+    if (skip) {
+      line.classList.add('span-start');
+      line.title=plain;
+      if (item.time) text.dataset.when=(item.remind?'⏰':'')+item.time;
+    }
+    text.dataset.start = offset+skip;
+    previewText(text, skip?skipPrefix(runs,skip):runs);
     line.append(text);
     if (plain.trim()) plans.attach(line,{date:cell.date,body,index});
     fragment.append(line);
@@ -459,7 +484,16 @@ function renderPreview(cell, body) {
 }
 function updateCell(cell) {
   const current = editor?.date === cell.date ? editorBody(editor) : bodyFor(cell.date);
-  if (cell.body !== current) { renderPreview(cell, current); scheduleMeasure(); pageTurn.invalidateCache(cell.date.slice(0, 7)); }
+  const items=scheduled.continuing(cell.date);
+  if (cell.body !== current || cell.continuations?.length!==items.length ||
+      items.some((x,i)=>{
+        const previous=cell.continuations[i];
+        return x.date!==previous.date || x.body!==previous.body || x.index!==previous.index;
+      })) {
+    renderPreview(cell,current,items);
+    scheduleMeasure();
+    pageTurn.invalidateCache(cell.date.slice(0, 7));
+  }
   cell.flag.hidden = !records.get(cell.date)?.conflict;
 }
 function scheduleMeasure() {
@@ -510,7 +544,7 @@ function previewSelection(cell) {
   if (from != null && to != null) return [from, to];
 }
 function onCellClick(cell, event) {
-  if (!loaded || plans.busy() || event.target.closest('.inline-editor,.plan-grip')) return;
+  if (!loaded || plans.busy() || agenda.busy() || event.target.closest('.inline-editor,.plan-grip,.continuation')) return;
   if (event.target.closest('.day-notes')) {
     afterComposition(() => showBook({date:cell.date, create:!bookDates.has(cell.date)}));
     return;
@@ -724,6 +758,7 @@ function openFull(date) {
   finishEditor();
   switchMonth(date.slice(0, 7));
   $('full-title').textContent = dateLabel(date);
+  $('full-spans').replaceChildren(...scheduled.continuing(date).map(agenda.continuation));
   $('full').showModal();
   const host = document.createElement('div');
   $('full-text').append(host);
@@ -844,6 +879,7 @@ $('resolve').addEventListener('click', async () => {
 });
 function closeDialog(dialog) {
   if (dialog.id === 'full') afterComposition(closeFull);
+  else if (dialog.id === 'agenda' && !agenda.busy()) dialog.close();
   else if (dialog.id === 'plan-actions' && !plans.busy()) dialog.close();
   else if (dialog.id === 'preferences' && !updates.installing()) dialog.close();
   else if (dialog.id === 'connection' && !connecting) dialog.close();
@@ -859,6 +895,7 @@ for (const dialog of document.querySelectorAll('dialog')) {
   }
 }
 $('status').onclick=()=>$('settings').click();
+$('alarm-warning').onclick=()=>{$('settings').click();$('alarm-error').scrollIntoView({block:'center'});};
 $('settings').addEventListener('click', () => afterComposition(() => {
   pageTurn.cancel();
   finishEditor();
@@ -884,6 +921,7 @@ async function refreshPanel() {
   const end = stepDay(start,1);
   try {
     const snapshot = await invoke('snapshot',{start,end});
+    const index=scheduleIndex(snapshot.scheduled??snapshot.days);
     const plans = day => {
       const body = writes.draft(day) ?? snapshot.days.find(d => d.date === day)?.body ?? '';
       const lines = body.split(/\r?\n/).filter(l => l.trim()).map(raw => {
@@ -891,6 +929,7 @@ async function refreshPanel() {
         const mark = task ? (/\[x\]/i.test(task) ? '☑' : '☐') : '·';
         return mark + '  ' + runs.map(r => r.insert).join('').slice(0,38);
       });
+      lines.unshift(...index.continuing(day).map(item=>(item.done?'☑ ':'↳ ')+item.title.slice(0,38)));
       return lines.length > 3 ? [...lines.slice(0,2),'还有 '+(lines.length-2)+' 条计划'].join('\n') : lines.join('\n') || '尚无计划，点击添加';
     };
     await invoke('panel_data',{today:plans(start),tomorrow:plans(end)});
@@ -910,6 +949,7 @@ function navigate(command, animate = false) {
   }
   if (document.querySelector('dialog[open]') || editor?.composing) return;
   if (!animate) pageTurn.cancel();
+  if (command==='view-agenda') {updateToday();void agenda.open();return;}
   if (command === 'panel-today' || command === 'panel-tomorrow') {
     activateDay(stepDay(dateKey(new Date()),command === 'panel-today' ? 0 : 1));
     return;
@@ -938,15 +978,15 @@ function navigate(command, animate = false) {
   }
 }
 $('global-search').onclick = () => afterComposition(() => navigate('search-notes'));
-for (const id of ['prev', 'next', 'view-month', 'view-year', 'view-book']) {
+for (const id of ['prev', 'next', 'view-month', 'view-year', 'view-book','view-agenda']) {
   $(id).addEventListener('click', () => afterComposition(() => navigate(id, id === 'prev' || id === 'next')));
 }
 // AppKit owns key equivalents in the desktop app, including when a text field has focus.
 if (!window.__TAURI_INTERNALS__) {
   window.addEventListener('keydown', event => {
     if (!event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.defaultPrevented || event.isComposing) return;
-    const command = {Digit3:'view-book', KeyN:'new-note', KeyK:'search-notes', Digit1: 'view-month', Digit2: 'view-year', BracketLeft: 'prev', BracketRight: 'next'}[event.code]
-      || {'3':'view-book', '1': 'view-month', '2': 'view-year', '[': 'prev', ']': 'next'}[event.key];
+    const command = {Digit4:'view-agenda', Digit3:'view-book', KeyN:'new-note', KeyK:'search-notes', Digit1: 'view-month', Digit2: 'view-year', BracketLeft: 'prev', BracketRight: 'next'}[event.code]
+      || {'4':'view-agenda','3':'view-book', '1': 'view-month', '2': 'view-year', '[': 'prev', ']': 'next'}[event.key];
     if (!command) return;
     event.preventDefault();
     if (!event.repeat) navigate(command);
@@ -1039,10 +1079,13 @@ window.riliPrepareClose = async () => {
   }
   editor?.note.flush();
   commit(editor);
-  if (workingOnConflict || connecting || plans.busy() || updates.installing()) return false;
+  if (workingOnConflict || connecting || plans.busy() || agenda.busy() || updates.installing()) return false;
   if (book && !await book.settle()) return false;
   await appearance.settle();
-  return writes.settle();
+  if (!await writes.settle()) return false;
+  if ($('plan-notifications').checked) await refresh();
+  await reminders.settle();
+  return true;
 };
 let backupDay = '', backupKeys = [], backingUp;
 async function ensureBackup(manual = false) {

@@ -3,7 +3,7 @@
 <p align="center">在 Mac 日历里写下两行计划，也能给这一天留一整篇笔记。</p>
 
 <p align="center">
-  <strong><a href="https://github.com/Awesome-AI-Pedia/day-by-day/releases/download/v0.7.1/Xinji-0.7.1-macOS-universal.dmg">下载心迹 v0.7.1</a></strong> · macOS 13+ · Apple 芯片与 Intel 通用
+  <strong><a href="https://github.com/Awesome-AI-Pedia/day-by-day/releases/download/v0.8.0/Xinji-0.8.0-macOS-universal.dmg">下载心迹 v0.8.0</a></strong> · macOS 13+ · Apple 芯片与 Intel 通用
 </p>
 
 <picture>

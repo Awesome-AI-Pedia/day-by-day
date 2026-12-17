@@ -85,6 +85,23 @@ function lineBody(runs, list, prefix, task = '') {
   return list ? prefix + inline + (list === 'ordered' ? '<!--rili:ol-->' : '<!--rili:ul-->') : inline;
 }
 
+export function skipPrefix(runs,skip) {
+  const title=[];
+  for (const run of runs) {
+    const insert=run.insert.slice(skip);
+    skip=Math.max(0,skip-run.insert.length);
+    if (insert) title.push({...run,insert});
+  }
+  return title;
+}
+
+export function replaceLinePrefix(raw,skip,text) {
+  const {runs,list,prefix,task}=noteLine(raw);
+  const title=skipPrefix(runs,skip);
+  if (text) title.unshift({insert:text});
+  return lineBody(title,list,prefix,task);
+}
+
 export function editorContents(body) {
   const ops = [];
   for (const raw of body.replace(/\r\n?/g, '\n').split('\n')) {

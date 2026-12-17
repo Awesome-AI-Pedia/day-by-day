@@ -17,6 +17,8 @@ extern "C" {
     fn book_install_notifications();
     fn book_test_notification() -> i32;
     fn book_notification(id: *const std::ffi::c_char, seconds: f64) -> i32;
+    fn plan_authorize() -> i32;
+    fn plan_reconcile(times: *const i64, count: usize) -> i32;
 }
 
 pub fn setup(app: &AppHandle) {
@@ -159,6 +161,25 @@ pub fn book_download(name: String, base64: String) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
+pub fn plan_permission() -> Result<(), String> {
+    if unsafe { plan_authorize() } != 0 {
+        return Err("请在系统设置中允许心迹发送通知，或取消勾选提醒".into());
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn sync_plan_notifications(times: Vec<i64>) -> Result<(), String> {
+    if times.len() > 48 || times.iter().any(|t| !(1..=253402300799).contains(t)) {
+        return Err("提醒时间无效".into());
+    }
+    if unsafe { plan_reconcile(times.as_ptr(), times.len()) } != 0 {
+        return Err("计划已保存，提醒未能安排。请检查系统通知权限后重试".into());
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
 pub fn book_remind(id: String, seconds: f64) -> Result<(), String> {
     let id = uuid::Uuid::parse_str(&id).map_err(|_| "无效笔记标识")?;
     let key = CString::new(format!("note-{id}")).unwrap();
@@ -208,6 +229,7 @@ extern "C" fn panel_action(action: i32) {
         4 => "search-notes",
         5 => return show_main(app),
         6 => return crate::flush_before_close(app),
+        7 => "view-agenda",
         _ => return,
     };
     if action != 0 {

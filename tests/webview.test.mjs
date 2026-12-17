@@ -1401,3 +1401,94 @@ test('自动检查新版本可关闭，重新开启后仅提示，不自动安�
   await until("countUpdates()===1 && q('#settings').classList.contains('has-update')");
   assert.equal(await evaluate("fixture.calls.some(c=>c.name==='install_update')"),false);
 });
+
+const agendaFixture=planFixture+`
+  window.input=(selector,value)=>{
+    const el=q(selector);
+    el.value=value;
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+  };
+  window.alarms=()=>fixture.calls.filter(c=>c.name==='sync_plan_notifications').at(-1)?.data.times;
+  const previousInvoke=__TAURI__.core.invoke;
+  __TAURI__.core.invoke=async(name,args)=>{
+    const result=await previousInvoke(name,args);
+    if(name==='plan_permission' && fixture.denied)throw Error('未允许通知');
+    if(name==='snapshot')return {...result,scheduled:result.days.filter(d=>/天〕|⏰/.test(d.body)),
+      days:result.days.filter(d=>d.date>=args.start && d.date<=args.end)};
+    return result;
+  };
+`;
+
+test('日程快捷添加与取消提醒，中文输入、通知拒绝和重复提交不会误写', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:agendaFixture});
+  await command('Page.navigate',{url});
+  await until("window.q && day('2026-08-16')?.querySelector('.plan-grip')");
+  await evaluate("window.dispatchEvent(new KeyboardEvent('keydown',{code:'Digit4',metaKey:true}))");
+  await until("q('#agenda').open && q('.agenda-row')");
+  assert.equal(await evaluate("document.activeElement.getAttribute('aria-label')"),'快捷添加计划');
+  await evaluate(`
+    const field=q('#agenda-add input');
+    field.dispatchEvent(new CompositionEvent('compositionstart'));
+    input('#agenda-add input','今天到后天下午三点出差');
+    q('#agenda-add').requestSubmit();
+    field.dispatchEvent(new CompositionEvent('compositionend'));
+    q('#agenda-add .alarm input').click();
+    fixture.denied=true;
+    q('#agenda-add').requestSubmit();
+  `);
+  await until("q('#agenda .quick-preview').textContent.includes('未允许通知')");
+  assert.equal(await evaluate("row('2026-08-16')"),'开会');
+  assert.equal(await evaluate("q('#agenda .end-day').value"),'2026-08-18');
+  await evaluate("fixture.denied=false;q('#agenda-add').requestSubmit();q('#agenda-add').requestSubmit()");
+  await until("alarms()?.length===1 && day('2026-08-18').querySelector('.continuation')");
+  assert.equal(await evaluate("row('2026-08-16')"),'开会\n⏰15:00 〔3天〕 出差');
+  assert.equal(await evaluate("row('2026-08-17')??null"),null);
+  assert.equal(await evaluate("fixture.calls.filter(c=>c.name==='edit_plans').length"),1);
+  assert.equal(await evaluate("alarms()[0]===new Date(2026,7,16,15).getTime()/1000"),true);
+  await until("q('#agenda-list').textContent.includes('出差')");
+  await evaluate("q('#agenda [aria-label=\"标为完成 · 出差\"]').click()");
+  await until("alarms().length===0 && day('2026-08-17').querySelector('.continuation .check').getAttribute('aria-checked')==='true'");
+  await evaluate("q('#agenda [data-close]').click();day('2026-08-18').querySelector('.continuation .check').click()");
+  await until("alarms().length===1");
+  await evaluate("q('#settings').click();q('#plan-notifications').click()");
+  await until("alarms().length===0");
+  assert.ok(await evaluate("row('2026-08-16').includes('⏰15:00')"));
+});
+
+test('月历安排跨月计划，从后续日期修改同一条计划，保留其他行', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:agendaFixture});
+  await command('Page.navigate',{url});
+  await until("window.q && day('2026-08-31')?.querySelector('.plan-grip')");
+  await evaluate(`
+    day('2026-08-31').querySelector('.plan-grip').click();
+    input('#plan-mode','schedule');input('#schedule-options .end-day','2026-10-02');
+    input('#schedule-options .start-time','10:25');q('#schedule-options .alarm input').click();
+    q('#plan-apply').click();
+  `);
+  await until("row('2026-08-31').includes('⏰10:25') && alarms()?.length===1 && !q('#plan-apply').disabled");
+  await evaluate("q('#next').click();q('#next').click()");
+  await until("day('2026-10-02')?.querySelector('.continuation') && !day('2026-10-03').querySelector('.continuation')");
+  await evaluate("day('2026-10-02').querySelector('.continuation .line-text').click()");
+  assert.equal(await evaluate("q('#schedule-options .start-day').value"),'2026-08-31');
+  await evaluate("input('#schedule-options .end-day','2026-09-15');q('#schedule-options .alarm input').click();q('#plan-apply').click()");
+  await until("alarms().length===0 && !day('2026-10-02').querySelector('.continuation')");
+  assert.equal(await evaluate("row('2026-08-31')"),'10:25 〔16天〕 first line');
+  await evaluate("q('#view-agenda').click()");
+  await until("q('#agenda .agenda-row .line-text')?.textContent==='开会'");
+});
+
+test('随手记快捷计划识别时间，不生成普通笔记，待保存时拦截关窗', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:agendaFixture});
+  await command('Page.navigate',{url:url+'/jot.html#quick'});
+  await until("window.q && q('#jot-tabs')?.hidden===false");
+  await evaluate("q('#jot-plan').click();input('#jot-add input','明天下午三点半拿快递');window.closeJot()");
+  await until("fixture.calls.some(c=>c.name==='book_close' && !c.data.saved)");
+  assert.equal(await evaluate("q('#jot-add .start-time').value"),'15:30');
+  await evaluate("input('#jot-add .start-time','16:00');q('#jot-add').requestSubmit()");
+  await until("fixture.calls.some(c=>c.name==='book_close' && c.data.saved)");
+  assert.equal(await evaluate("row('2026-08-17')"),'16:00 拿快递');
+  assert.equal(await evaluate("fixture.calls.some(c=>c.name==='notebook_put')"),false);
+});

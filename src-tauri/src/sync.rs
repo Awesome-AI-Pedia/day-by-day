@@ -155,6 +155,28 @@ mod tests {
     }
 
     #[test]
+    fn multi_day_plan_syncs_once_and_stays_linked_on_both_macs() -> Result<()> {
+        let (home, work, server) = (mac(), mac(), TestRemote::default());
+        let date = "2026-12-31";
+        let body = "⏰16:30 〔3天〕 旅行";
+        lock(&work)?.edit(date, "", body)?;
+        synchronize(&work, &server, MONTH)?;
+        synchronize(&home, &server, MONTH)?;
+        assert_eq!(
+            lock(&home)?.scheduled("2027-01-01", "2027-01-31")?[0].body,
+            body
+        );
+        assert_eq!(lock(&home)?.day("2027-01-01")?.body, "");
+        let done = format!("- [x] {body}");
+        lock(&home)?.edit(date, body, &done)?;
+        synchronize(&home, &server, MONTH)?;
+        synchronize(&work, &server, MONTH)?;
+        assert_eq!(lock(&work)?.day(date)?.body, done);
+        assert_eq!(server.files.borrow().len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn startup_download_keeps_local_drafts_offline() -> Result<()> {
         let db = Mutex::new(Store::open(Path::new(":memory:"))?);
         let server = TestRemote::default();

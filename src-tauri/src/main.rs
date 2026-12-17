@@ -29,6 +29,7 @@ struct Calendar {
 #[derive(Serialize)]
 struct Snapshot {
     days: Vec<Day>,
+    scheduled: Vec<Day>,
     repo: Option<String>,
     #[serde(rename = "suggestedRepo")]
     suggested_repo: Option<&'static str>,
@@ -56,12 +57,12 @@ fn snapshot(
 ) -> Result<Snapshot, String> {
     (|| {
         let db = lock(&state.store)?;
-        let days = db.window(
-            start.as_deref().unwrap_or("0001-01-01"),
-            end.as_deref().unwrap_or("9999-12-31"),
-        )?;
+        let start = start.as_deref().unwrap_or("0001-01-01");
+        let end = end.as_deref().unwrap_or("9999-12-31");
+        let days = db.window(start, end)?;
         let (pending, conflicts) = db.counts()?;
         Ok(Snapshot {
+            scheduled: db.scheduled(start, end)?,
             pending,
             pending_notes: db.pending_notes()?,
             conflicts,
@@ -257,12 +258,13 @@ fn main() {
             let month = navigation_item("view-month", "月视图", "CmdOrCtrl+1")?;
             let year = navigation_item("view-year", "年视图", "CmdOrCtrl+2")?;
             let notes = navigation_item("view-book", "记事本", "CmdOrCtrl+3")?;
+            let agenda = navigation_item("view-agenda", "今日日程", "CmdOrCtrl+4")?;
             let new_note = navigation_item("new-note", "新建笔记", "CmdOrCtrl+N")?;
             let search = navigation_item("search-notes", "全局搜索", "CmdOrCtrl+K")?;
             let previous = navigation_item("prev", "向前翻页", "CmdOrCtrl+BracketLeft")?;
             let next = navigation_item("next", "向后翻页", "CmdOrCtrl+BracketRight")?;
             let view = SubmenuBuilder::new(app, "显示")
-                .items(&[&month, &year, &notes, &new_note, &search])
+                .items(&[&month, &year, &notes, &agenda, &new_note, &search])
                 .separator()
                 .items(&[&previous, &next])
                 .build()?;
@@ -276,8 +278,8 @@ fn main() {
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit-calendar" => flush_before_close(app),
-            command @ ("view-month" | "view-year" | "view-book" | "new-note" | "search-notes"
-            | "prev" | "next") => {
+            command @ ("view-month" | "view-year" | "view-book" | "view-agenda" | "new-note"
+            | "search-notes" | "prev" | "next") => {
                 notebook_mac::show_main(app);
                 let _ = app.emit_to("main", "calendar-navigate", command);
             }
@@ -305,6 +307,8 @@ fn main() {
             notebook_mac::book_browse,
             notebook_mac::book_download,
             notebook_mac::book_remind,
+            notebook_mac::plan_permission,
+            notebook_mac::sync_plan_notifications,
             notebook_mac::test_reminder,
             notebook_mac::book_panel_open,
             notebook_mac::book_panel,

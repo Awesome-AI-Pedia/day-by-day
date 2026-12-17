@@ -85,6 +85,9 @@ const DAY_COLUMNS: &str =
 const PENDING: &str =
     "(body<>base OR alternate IS NOT NULL OR inflight IS NOT NULL OR delete_requested)";
 const CONFLICTED: &str = "alternate IS NOT NULL";
+// Match candidate days only. The calendar's Markdown parser handles formatting,
+// completion and time in the same way for both reminders and continuations.
+const SCHEDULED: &str = "alternate IS NULL AND (instr(body,'⏰')>0 OR instr(body,'天〕')>0)";
 
 #[derive(Deserialize)]
 pub struct PlanEdit {
@@ -149,7 +152,8 @@ impl Store {
         }
         tx.execute_batch(&format!(
             "CREATE INDEX IF NOT EXISTS days_pending ON days(date) WHERE {PENDING};
-             CREATE INDEX IF NOT EXISTS days_conflicted ON days(date) WHERE {CONFLICTED};"
+             CREATE INDEX IF NOT EXISTS days_conflicted ON days(date) WHERE {CONFLICTED};
+             CREATE INDEX IF NOT EXISTS days_scheduled ON days(date) WHERE {SCHEDULED};"
         ))?;
         tx.commit()?;
         Ok(Self { db })
@@ -162,6 +166,20 @@ impl Store {
 
     pub fn window(&self, start: &str, end: &str) -> Result<Vec<Day>> {
         self.window_including(start, end, CONFLICTED)
+    }
+
+    pub fn scheduled(&self, start: &str, end: &str) -> Result<Vec<Day>> {
+        // A range lasts at most 366 days. Include future alarms even while
+        // browsing another year. Keep the ordinary editor window unchanged.
+        let mut query = self.db.prepare_cached(&format!(
+            "SELECT {DAY_COLUMNS}, {PENDING} FROM days INDEXED BY days_scheduled
+             WHERE {SCHEDULED} AND (
+               (date BETWEEN COALESCE(date(?1,'-365 days'),'0001-01-01') AND ?2)
+               OR (date>=date('now','localtime') AND instr(body,'⏰')>0)
+             ) ORDER BY date"
+        ))?;
+        let rows = query.query_map([start, end], decode_day)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn sync_candidates(&self, start: &str, end: &str) -> Result<Vec<Day>> {
@@ -579,6 +597,23 @@ mod tests {
 
     fn memory() -> Store {
         Store::open(Path::new(":memory:")).unwrap()
+    }
+
+    #[test]
+    fn scheduled_days_include_earlier_starts_and_future_alarms() -> Result<()> {
+        let db = memory();
+        db.edit("2026-12-31", "", "〔3天〕 跨年")?;
+        db.edit("2027-01-01", "", "普通计划")?;
+        db.edit("9998-05-01", "", "⏰08:30 出发")?;
+        let read = || db.scheduled("2027-01-01", "2027-01-31");
+        assert_eq!(
+            read()?.into_iter().map(|d| d.date).collect::<Vec<_>>(),
+            ["2026-12-31", "9998-05-01"]
+        );
+        db.edit("2026-12-31", "〔3天〕 跨年", "跨年")?;
+        db.edit("9998-05-01", "⏰08:30 出发", "")?;
+        assert!(read()?.is_empty());
+        Ok(())
     }
 
     #[test]

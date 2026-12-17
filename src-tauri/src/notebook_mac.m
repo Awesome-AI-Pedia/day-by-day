@@ -60,6 +60,18 @@ int book_save_file(const char *name, const uint8_t *bytes, size_t size) {
     completion(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
                UNNotificationPresentationOptionSound);
 }
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+        didReceiveNotificationResponse:(UNNotificationResponse *)response
+        withCompletionHandler:(void (^)(void))completion {
+    if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier] &&
+        [response.notification.request.identifier hasPrefix:@"plan-"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSApp activateIgnoringOtherApps:YES];
+            if (panelAction) panelAction(7);
+        });
+    }
+    completion();
+}
 @end
 
 void book_install_notifications(void) {
@@ -71,6 +83,76 @@ void book_install_notifications(void) {
 }
 
 // Called on a worker thread. Never wait on the Cocoa main queue.
+// These calls run on worker threads. A sync or launch must never prompt the
+// user for permission. Only an explicit choice in the UI calls plan_authorize.
+int plan_authorize(void) {
+    @autoreleasepool {
+        if (!NSBundle.mainBundle.bundleIdentifier) return 1;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block BOOL allowed = NO;
+        [UNUserNotificationCenter.currentNotificationCenter
+            requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+            completionHandler:^(BOOL granted, NSError *error) {
+                allowed = granted && !error;
+                dispatch_semaphore_signal(done);
+            }];
+        return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_SEC)) || !allowed;
+    }
+}
+
+// Use the center's actual pending requests as the baseline, including after a
+// restart. Plans in the same minute share a private, content-free notification.
+int plan_reconcile(const int64_t *times, size_t count) {
+    @autoreleasepool {
+        if (!NSBundle.mainBundle.bundleIdentifier) return 1;
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block NSArray<UNNotificationRequest *> *pending;
+        __block BOOL allowed = NO;
+        [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            allowed = settings.authorizationStatus == UNAuthorizationStatusAuthorized ||
+                      settings.authorizationStatus == UNAuthorizationStatusProvisional;
+            [center getPendingNotificationRequestsWithCompletionHandler:^(NSArray<UNNotificationRequest *> *list) {
+                pending = list;
+                dispatch_semaphore_signal(done);
+            }];
+        }];
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC))) return 1;
+        NSMutableDictionary<NSString *, NSNumber *> *wanted = [NSMutableDictionary dictionary];
+        for (size_t i = 0; i < count; i++) {
+            NSNumber *at = @(times[i]);
+            wanted[[@"plan-" stringByAppendingString:at.stringValue]] = at;
+        }
+        NSMutableArray<NSString *> *obsolete = [NSMutableArray array];
+        for (UNNotificationRequest *item in pending) {
+            if (![item.identifier hasPrefix:@"plan-"]) continue;
+            if (!wanted[item.identifier]) [obsolete addObject:item.identifier];
+            [wanted removeObjectForKey:item.identifier];
+        }
+        if (obsolete.count) [center removePendingNotificationRequestsWithIdentifiers:obsolete];
+        if (count && !allowed) return 1;
+        for (NSString *key in wanted) {
+            NSTimeInterval delay = wanted[key].doubleValue - NSDate.date.timeIntervalSince1970;
+            if (delay <= 0) continue;
+            UNMutableNotificationContent *body = [UNMutableNotificationContent new];
+            body.title = @"心迹 · 计划提醒";
+            body.body = @"有计划到时间了，打开今日日程查看。";
+            body.sound = UNNotificationSound.defaultSound;
+            UNNotificationTrigger *trigger = [UNTimeIntervalNotificationTrigger
+                triggerWithTimeInterval:MAX(1, delay) repeats:NO];
+            UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:key
+                                                                                    content:body trigger:trigger];
+            __block BOOL failed = NO;
+            [center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
+                failed = error != nil;
+                dispatch_semaphore_signal(done);
+            }];
+            if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) || failed) return 1;
+        }
+        return 0;
+    }
+}
+
 int book_notification(const char *key, double seconds) {
     @autoreleasepool {
         if (!NSBundle.mainBundle.bundleIdentifier) return 1;

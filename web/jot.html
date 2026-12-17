@@ -7,11 +7,18 @@
   <link rel="stylesheet" href="./calendar.css">
   <link rel="stylesheet" href="./notebook.css">
   <link rel="stylesheet" href="./book-editor.css">
+  <link rel="stylesheet" href="./agenda.css">
   <script type="module" src="./jot.mjs"></script>
 </head>
 <body class="jot">
+  <div id="jot-tabs" role="group" aria-label="随手记类型" hidden>
+    <button id="jot-note" aria-pressed="true">笔记</button>
+    <button id="jot-plan" aria-pressed="false" title="切换计划或笔记（⌘P）">计划</button>
+  </div>
+  <form id="jot-add" class="quick-plan" hidden></form>
   <input class="bk-title" aria-label="标题" placeholder="随手记" autocomplete="off">
   <div id="book-content"></div>
-  <footer class="bk-bottom"><span role="status">自动保存到普通笔记</span><button>完成 ⌘↵</button></footer>
+  <footer class="bk-bottom"><span role="status">自动保存到普通笔记</span><button id="jot-done">完成 ⌘↵</button></footer>
+  <footer id="jot-plan-foot" class="bk-bottom" hidden>仅在添加后保存到月历<button id="jot-cancel">取消 Esc</button></footer>
 </body>
 </html>
