@@ -1,6 +1,6 @@
 [package]
 name = "rili"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2021"
 description = "以 GitHub 私有仓库同步的桌面月历"
 publish = false
