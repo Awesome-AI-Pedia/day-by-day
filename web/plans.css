@@ -1,0 +1,33 @@
+.plan-grip {
+  position:absolute; top:0; right:21px; height:20px; width:17px; border-radius:5px;
+  cursor:grab; touch-action:none; opacity:0; pointer-events:none; color:var(--pine);
+  background:var(--paper); box-shadow:-3px 0 5px var(--paper);
+}
+.plan-grip::before {
+  content:""; display:block; margin:auto; width:8px; height:12px;
+  background:radial-gradient(circle,currentColor 1.1px,transparent 1.3px) 0 0/4px 4px;
+}
+.preview-line:hover > .plan-grip,.plan-grip:focus-visible { opacity:1; pointer-events:auto; }
+.plan-grip:hover { background:var(--soft); }
+.moving-plan,.moving-plan * { cursor:grabbing!important; user-select:none!important; -webkit-user-select:none!important; }
+.moving-plan .navigation button:hover { background:var(--pine); color:white; }
+.day.plan-over { box-shadow:inset 0 0 0 2px var(--pine); background:var(--soft); }
+#plan-ghost,#plan-notice {
+  position:fixed; z-index:100; max-width:min(340px,75vw); padding:10px 16px; border-radius:12px;
+  font:500 13px/1.5 var(--body-font); box-shadow:0 5px 20px #17332c33; background:var(--pine); color:white;
+}
+#plan-ghost { pointer-events:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#plan-notice { bottom:52px; left:50%; transform:translateX(-50%); overflow-wrap:anywhere; }
+#plan-undo { margin-left:16px; color:#efffc9; font-weight:600; }
+#plan-caption { overflow-wrap:anywhere; max-height:60px; overflow:auto; }
+#plan-form select { width:100%; font-size:14px; padding:8px; color:var(--ink); border:1px solid var(--rule); border-radius:7px; background:#fdfffc; }
+.plan-row { display:flex; gap:8px; }
+.plan-row button,#app-update { flex:none; }
+#repeat-preview,#sync-detail { display:block; margin-top:6px; color:var(--muted); font:400 12px/1.6 var(--body-font); }
+#plan-error:empty,#sync-detail[hidden] { display:none; }
+#status:hover { text-decoration:underline; text-underline-offset:3px; }
+#carry-plans { padding:3px 9px; background:var(--paper); border-radius:10px; }
+#carry-plans:not([hidden]) + #hint { display:none; }
+#settings.has-update::after { content:''; display:block; width:6px; height:6px; border-radius:50%; background:#bf6a34; }
+#plan-form select { max-width:100%; min-width:0; text-overflow:ellipsis; }
+body[data-effect="meteor"]:not(.has-background) .page :is(.plan-grip,#carry-plans) { background:#334d54; box-shadow:none; }

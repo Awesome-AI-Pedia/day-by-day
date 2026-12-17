@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="./note-editor.css">
   <link rel="stylesheet" href="./notebook.css">
   <link rel="stylesheet" href="./book-editor.css">
+  <link rel="stylesheet" href="./plans.css">
   <script defer src="./quill.js"></script>
   <script type="module" src="./app.mjs"></script>
 </head>
@@ -52,11 +53,48 @@
     <section id="year-sheet" aria-labelledby="heading" hidden></section>
     <section id="book" aria-label="记事本" hidden></section>
     <footer class="foot">
-      <div class="save-state"><i id="lamp" aria-hidden="true"></i><span id="status" role="status" aria-live="polite">正在读取本机月历</span><button id="retry" class="link" hidden>重试</button></div>
+      <div class="save-state"><i id="lamp" aria-hidden="true"></i><button id="status" aria-live="polite" aria-haspopup="dialog" title="查看同步详情">正在读取本机月历</button><button id="retry" class="link" hidden>重试</button></div>
+      <button id="carry-plans" class="link" hidden></button>
       <span id="hint">点击日期写计划</span>
     </footer>
   </main>
 
+  <div id="plan-ghost" hidden></div>
+  <div id="plan-notice" hidden><span id="plan-message" role="status"></span><button id="plan-undo">撤销</button></div>
+  <dialog id="plan-actions" aria-labelledby="plan-title">
+    <form id="plan-form" class="panel">
+      <header><h2 id="plan-title">安排计划</h2><button type="button" class="dismiss" data-close aria-label="关闭"></button></header>
+      <p id="plan-caption"></p>
+      <div id="plan-choices" hidden>
+        <label for="plan-line">选择计划</label>
+        <select id="plan-line"></select>
+      </div>
+      <label for="plan-mode">操作</label>
+      <select id="plan-mode"><option value="move">移动到另一天</option><option value="repeat">重复计划</option></select>
+      <div id="move-options">
+        <label for="plan-target">移至</label>
+        <div class="plan-row">
+          <input type="date" id="plan-target" required min="0001-01-01" max="9999-12-31">
+          <button type="button" id="plan-today" class="picture-button">今天</button>
+          <button type="button" id="plan-next" class="picture-button">后一天</button>
+        </div>
+      </div>
+      <div id="repeat-options" hidden>
+        <label for="plan-period">重复周期</label>
+        <select id="plan-period">
+          <option value="daily">每天</option><option value="weekly">每周同一天</option>
+          <option value="monthly">每月同一天，短月取月末</option><option value="last">每月最后一天</option>
+        </select>
+        <label for="plan-count">新增次数</label>
+        <input type="number" id="plan-count" value="4" min="1" max="366" step="1">
+        <small id="repeat-preview"></small>
+      </div>
+      <p id="plan-error" class="error" role="alert"></p>
+      <div class="actions"><button type="button" data-close>取消</button><button id="plan-apply" class="primary">移动计划</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="install-progress" aria-label="安装更新"><div class="panel" role="status">正在下载并验证签名，安装后将自动重启…</div></dialog>
   <dialog id="preferences" aria-labelledby="preferences-title">
     <div class="panel settings-panel">
       <header><h2 id="preferences-title">设置</h2><button class="dismiss" data-close aria-label="关闭设置" autofocus></button></header>
@@ -66,6 +104,7 @@
           <button id="manage-sync" class="link" aria-haspopup="dialog" disabled>高级设置</button>
         </div>
         <small id="sync-schedule"></small>
+        <small id="sync-detail"></small>
         <button type="button" id="account-action" class="picture-button" aria-haspopup="dialog" disabled>使用 GitHub 登录并开启同步</button>
         <div id="sync-connected" hidden>
           <div class="setting-row">
@@ -148,6 +187,17 @@
         </div>
       </section>
 
+      <section class="setting-section">
+        <h3>应用更新</h3>
+        <div class="setting-row">
+          <div class="setting-copy"><strong id="app-version">心迹</strong><small id="update-state" role="status">从 GitHub 检查正式版</small></div>
+          <button id="app-update" class="picture-button">检查更新</button>
+        </div>
+        <div class="setting-row">
+          <label class="setting-copy" for="auto-update">自动检查新版本<small>每天检查一次，安装前由你确认。</small></label>
+          <input id="auto-update" class="switch" type="checkbox" role="switch" checked>
+        </div>
+      </section>
       <section class="setting-section">
         <h3>本机备份</h3>
         <div class="setting-row">

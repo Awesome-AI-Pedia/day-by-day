@@ -160,7 +160,7 @@ impl Store {
         Ok(())
     }
 
-    fn pending_notes(&self) -> Result<usize> {
+    pub(crate) fn pending_notes(&self) -> Result<usize> {
         Ok(self
             .db
             .query_row("SELECT count(*) FROM notebook WHERE dirty=1", [], |r| {

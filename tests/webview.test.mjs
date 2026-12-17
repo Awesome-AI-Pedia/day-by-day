@@ -1307,3 +1307,97 @@ test('新用户建库单独授权并二次确认，连接仓库时改用同步�
   await until("q('#github-repo').value==='test/new'");
   assert.deepEqual(await evaluate("requests.filter(r=>r.action==='start').map(r=>[r.client,r.create])"),[['Iv1.TestCreate',true],['Iv1.TestSync',false]]);
 });
+
+const planFixture=bootstrap+`
+  window.q=s=>document.querySelector(s);
+  window.row=d=>fixture.rows.get(d)?.body;
+  window.put=(date,body)=>fixture.rows.set(date,{date,body,revision:1,conflict:null});
+  put('2026-08-15','待办\\n- [x] 做完');
+  put('2026-08-16','开会');
+  const base=__TAURI__.core.invoke;
+  __TAURI__.core.invoke=async(name,data)=>{
+    const result=await base(name,data);
+    if(name==='snapshot')return {...result,pending:1,pendingNotes:2};
+    if(name==='check_update')return '0.7.1';
+    if(name==='install_update')throw Error('下载或签名校验失败，未安装更新');
+    if(name==='edit_plans'){
+      for(const e of data.edits)if((row(e.date)??'')!==e.before)throw Error('内容已变化');
+      for(const e of data.edits)put(e.date,e.body);
+    }
+    return result;
+  };
+`;
+
+test('一键顺延可撤销，重复保留原计划，过期撤销不会覆盖新内容', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:planFixture});
+  await command('Page.navigate',{url});
+  await until("window.q && !q('#carry-plans')?.hidden && q('#carry-plans')?.offsetWidth>0");
+  await evaluate("q('#carry-plans').click()");
+  await until("row('2026-08-16')==='开会\\n待办' && !q('#plan-undo').disabled");
+  assert.equal(await evaluate("row('2026-08-15')"),'- [x] 做完');
+  await evaluate("q('#plan-undo').click()");
+  await until("row('2026-08-16')==='开会' && !q('#plan-undo').disabled");
+  await evaluate(`day('2026-08-16').querySelector('.plan-grip').click();
+    q('#plan-mode').value='repeat';q('#plan-mode').dispatchEvent(new Event('input'));
+    q('#plan-count').value=2;q('#plan-apply').click()`);
+  await until("row('2026-08-30')==='开会' && !q('#plan-undo').disabled");
+  assert.deepEqual(await evaluate("[row('2026-08-16'),row('2026-08-23')]"),['开会','开会']);
+  await evaluate("put('2026-08-23','后来编辑');q('#plan-undo').click()");
+  await until("q('#plan-message').textContent.includes('内容已变化')");
+  assert.equal(await evaluate("row('2026-08-23')"),'后来编辑');
+});
+
+test('拖动手柄悬停下月箭头，跨月放置后可撤销', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:planFixture});
+  await command('Page.navigate',{url});
+  await until("window.q && day('2026-08-16')?.querySelector('.plan-grip')");
+  const center=sel=>evaluate(`(()=>{const r=q('${sel}').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+  const mouse=(type,p,buttons)=>command('Input.dispatchMouseEvent',{type,...p,button:'left',buttons,clickCount:1});
+  const start=await center('[data-date="2026-08-16"] .plan-grip');
+  await mouse('mouseMoved',start,0);
+  await mouse('mousePressed',start,1);
+  await mouse('mouseMoved',await center('#next'),1);
+  await until("q('#month').textContent==='九月'");
+  const end=await center('[data-date="2026-09-10"]');
+  await mouse('mouseMoved',end,1);
+  await mouse('mouseReleased',end,0);
+  await until("row('2026-09-10')==='开会' && !q('#plan-undo').disabled");
+  assert.equal(await evaluate("row('2026-08-16')"),'');
+  await evaluate("q('#plan-undo').click()");
+  await until("row('2026-08-16')==='开会' && row('2026-09-10')===''");
+});
+
+test('同步详情区分日期和笔记，手动检查更新和安装签名错误可恢复', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:planFixture});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_probe') && !q('#manage-sync').disabled");
+  await evaluate("q('#status').click()");
+  assert.match(await evaluate("q('#sync-detail').textContent"),/1 个日期，2 条笔记记录/);
+  await evaluate("q('#app-update').click()");
+  await until("q('#app-update').textContent==='更新并重启'");
+  assert.equal(await evaluate("fixture.calls.some(c=>c.name==='install_update')"),false);
+  await evaluate("q('#app-update').click()");
+  await until("q('#update-state').textContent.includes('签名校验失败')");
+  assert.deepEqual(await evaluate("[q('#app-update').disabled,q('#install-progress').open,fixture.calls.find(c=>c.name==='install_update').data.version]"),[false,false,'0.7.1']);
+});
+
+test('自动检查新版本可关闭，重新开启后仅提示，不自动安装', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  const source=planFixture+`
+    localStorage.setItem('rili.update.auto','false');
+    const originalTimer=window.setTimeout;
+    window.setTimeout=(cb,delay,...args)=>originalTimer(cb,delay===6000?50:delay,...args);
+    window.countUpdates=()=>fixture.calls.filter(c=>c.name==='check_update').length;
+  `;
+  await command('Page.addScriptToEvaluateOnNewDocument',{source});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_probe') && !q('#manage-sync').disabled");
+  await evaluate("q('#settings').click();window.dispatchEvent(new Event('online'));new Promise(resolve=>setTimeout(resolve,110))");
+  assert.deepEqual(await evaluate("[q('#auto-update').checked,countUpdates()]"),[false,0]);
+  await evaluate("q('#auto-update').click()");
+  await until("countUpdates()===1 && q('#settings').classList.contains('has-update')");
+  assert.equal(await evaluate("fixture.calls.some(c=>c.name==='install_update')"),false);
+});

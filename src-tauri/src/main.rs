@@ -5,6 +5,7 @@ mod notebook_mac;
 mod paper_sound;
 mod store;
 mod sync;
+mod updates;
 mod vault;
 
 use anyhow::{bail, Result};
@@ -32,6 +33,8 @@ struct Snapshot {
     #[serde(rename = "suggestedRepo")]
     suggested_repo: Option<&'static str>,
     pending: usize,
+    #[serde(rename = "pendingNotes")]
+    pending_notes: usize,
     conflicts: usize,
     #[serde(rename = "signedOut")]
     signed_out: bool,
@@ -60,6 +63,7 @@ fn snapshot(
         let (pending, conflicts) = db.counts()?;
         Ok(Snapshot {
             pending,
+            pending_notes: db.pending_notes()?,
             conflicts,
             days,
             repo: db.repo()?,
@@ -84,6 +88,19 @@ fn save_day(
 ) -> Result<(), String> {
     lock(&state.store)
         .and_then(|db| db.edit(&date, &before, &body))
+        .map_err(message)?;
+    let _ = app.emit("calendar-changed", ());
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn edit_plans(
+    app: AppHandle,
+    state: State<Calendar>,
+    edits: Vec<store::PlanEdit>,
+) -> Result<(), String> {
+    lock(&state.store)
+        .and_then(|db| db.edit_plans(edits))
         .map_err(message)?;
     let _ = app.emit("calendar-changed", ());
     Ok(())
@@ -198,6 +215,8 @@ fn flush_before_close(app: &AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Available::default())
         .manage(vault::Vault::default())
         .setup(|app| {
             notebook_mac::setup(app.handle());
@@ -296,6 +315,9 @@ fn main() {
             notebook_mac::book_changed,
             snapshot,
             save_day,
+            edit_plans,
+            updates::check_update,
+            updates::install_update,
             resolve_day,
             connect_repo,
             github::login::github_account,

@@ -1,3 +1,5 @@
+import {planActions} from './plans.mjs';
+import {appUpdates} from './updates.mjs';
 import {githubLogin} from './github-login.mjs';
 import {syncSettings} from './sync-settings.mjs';
 import {metadata} from './book-store.mjs';
@@ -34,7 +36,7 @@ let loadingBook;
 let bookDates = new Map();
 const notebook = () => loadingBook ??= import('./notebook.mjs').then(({createNotebook}) =>
   book = createNotebook($('book'), {invoke, repo: () => snapshot.repo,
-    goToDate: (date,range) => activateDay(date,range), openNote: (id,terms) => showBook({id,terms}), refreshLinks, schedulePlan, onSaved:ensureBackup}));
+    goToDate: (date,range) => activateDay(date,range), openNote: (id,terms) => showBook({id,terms}), refreshLinks, schedulePlan, onSaved:()=>{scheduleRead();void ensureBackup();}}));
 
 async function showBook(options = {}) {
 
@@ -115,6 +117,14 @@ const writes = new LocalWrites(
   },
   updateStatus,
 );
+const plans=planActions({
+  invoke, today:()=>today, month:()=>month, turn:switchMonth,
+  ready:()=>loaded && !editor?.composing && !connecting && !updates.installing(),
+  prepare:()=>{pageTurn.cancel();finishEditor();return writes.settle();},
+  refresh:async()=>{await refresh();void ensureBackup();}
+});
+const updates=appUpdates({invoke,canInstall:()=>!syncing && !connecting && !plans.busy(),
+  afterInstallAttempt:()=>maybeAutoSync()});
 function bodyFor(date) {
   return writes.draft(date) ?? acknowledged.get(date)?.body ?? records.get(date)?.body ?? '';
 }
@@ -137,6 +147,8 @@ async function refresh() {
   try {
     const scope = month;
     const dates = monthDays(scope).filter(Boolean);
+    const yesterday=stepDay(today,-1);
+    if (dates[0]===today) dates.unshift(yesterday);
     const data = await invoke('snapshot', {start: dates[0], end: dates[dates.length - 1]});
     if (scope !== month || ticket < applied) return true;
     applied = ticket;
@@ -187,6 +199,8 @@ let lastSyncError = '';
 let confirmedRepo = '';
 let blockedAuth = false;
 let lastSyncAt = loadLastSyncAt();
+let lastCheckAt = lastSyncAt;
+try {lastCheckAt = Math.max(lastSyncAt,Number(localStorage.getItem('rili.sync.lastCheck')) || 0);} catch {}
 let syncTimer;
 let lastAttemptAt = 0;
 function nowMs() {
@@ -222,7 +236,7 @@ function maybeAutoSync(startup = false) {
     const last = Math.max(lastSyncAt,schedule.reset);
     if (!schedule.startup && (nowMs() - last >= schedule.minutes * 60000 || last > nowMs())) lastAttemptAt = nowMs();
   }
-  if (!scheduleReady || !schedule.enabled || !snapshot.repo || snapshot.signedOut || syncing || blockedAuth || $('connection').open || !navigator.onLine) return;
+  if (updates.installing() || !scheduleReady || !schedule.enabled || !snapshot.repo || snapshot.signedOut || syncing || blockedAuth || $('connection').open || !navigator.onLine) return;
   const now = nowMs();
   const last = Math.max(lastSyncAt,lastAttemptAt,schedule.reset);
   const delay = last + schedule.minutes * 60000 - now;
@@ -252,7 +266,9 @@ async function runSync(pullOnly = false) {
     for (const key of changes.months) await invoke('sync_month', {month: key,pullOnly});
     if (!lastSyncError) {
       confirmedRepo = snapshot.repo;
-      if (!pullOnly) saveLastSyncAt(nowMs());
+      lastCheckAt=nowMs();
+      try { localStorage.setItem('rili.sync.lastCheck',String(lastCheckAt)); } catch {}
+      if (!pullOnly) saveLastSyncAt(lastCheckAt);
     }
     await refresh();
     if (changes.notebook || changes.months.length) void ensureBackup();
@@ -283,9 +299,24 @@ function updateStatus() {
   else if (!snapshot.repo) scheduleText = '当前仅存本机。登录后，计划和笔记将同步到私有仓库。';
   else if (blockedAuth) scheduleText = '授权已失效，请重新登录。';
   else if (!navigator.onLine) scheduleText = '离线保存中，联网后检查到期任务';
-  else if (lastSyncAt) scheduleText = '上次同步检查 · ' + formatSyncTime(lastSyncAt);
+  else if (lastCheckAt) scheduleText = '上次同步检查 · ' + formatSyncTime(lastCheckAt);
   else scheduleText = schedule.enabled ? '有修改时才上传' : '自动同步已关闭';
   $('sync-schedule').textContent = scheduleText;
+  const pending=(snapshot.pending || 0)+(snapshot.pendingNotes || 0);
+  const detail=[];
+  if (loaded && snapshot.repo) {
+    if (lastSyncAt && lastSyncAt!==lastCheckAt) detail.push('上次双向同步 · '+formatSyncTime(lastSyncAt));
+    if (pending) detail.push('待同步 · '+snapshot.pending+' 个日期，'+(snapshot.pendingNotes||0)+' 条笔记记录');
+    else if (!writes.size && !snapshot.conflicts) detail.push('没有待上传的修改');
+    if (snapshot.conflicts) detail.push(snapshot.conflicts+' 个日期有冲突');
+    if (linked && !syncing) {
+      const due=Math.max(lastSyncAt,lastAttemptAt,schedule.reset)+schedule.minutes*60000;
+      if (!schedule.enabled) detail.push('自动同步已关闭');
+      else if (navigator.onLine && due>nowMs()) detail.push('下次检查 · '+formatSyncTime(due));
+    }
+  }
+  $('sync-detail').textContent=detail.join('　');
+  $('sync-detail').hidden=!detail.length;
   showError($('sync-error'), lastSyncError && !syncing ? lastSyncError.replace(/^AUTH_REQUIRED[:：]?\s*/, '') : '');
   let label, action = '', button = '', state = 'neutral';
   if (writes.failed) {
@@ -303,13 +334,13 @@ function updateStatus() {
   } else if (snapshot.conflicts) {
     label = snapshot.conflicts + ' 个日期有冲突'; action = 'conflict'; button = '查看冲突'; state = 'error';
   } else if (!navigator.onLine) {
-    label = snapshot.pending ? '离线 · 已存本机，待同步' : '离线 · 已存本机';
+    label = pending ? '离线 · 已存本机，待同步' : '离线 · 已存本机';
   } else if (lastSyncError && !syncing) {
     label = '同步失败，已存本机'; action = 'sync'; button = '重试'; state = 'error';
   } else if (syncing) {
     label = '正在同步'; state = 'busy';
-  } else if (snapshot.pending || snapshotWatermark < acknowledgement) {
-    label = '已存本机，待同步';
+  } else if (pending || snapshotWatermark < acknowledgement) {
+    label = snapshot.repo ? '已存本机，待同步'+(pending?' · '+pending+' 项':'') : '已存本机';
   } else if (snapshot.repo && confirmedRepo === snapshot.repo) {
     label = '已同步'; state = 'ok';
   } else {
@@ -318,6 +349,9 @@ function updateStatus() {
   statusAction = action;
   if ($('status').textContent !== label) $('status').textContent = label;
   $('lamp').dataset.state = state;
+  $('status').title=[scheduleText,...detail,lastSyncError,'点击查看同步详情'].filter(Boolean).join('\n');
+  const previous=stepDay(today,-1);
+  plans.carry(previous,view==='month' && month===today.slice(0,7) && !editor && !records.get(previous)?.conflict ? bodyFor(previous) : '');
   $('retry').hidden = !action;
   $('retry').textContent = button;
   $('full-status').textContent = label;
@@ -325,6 +359,7 @@ function updateStatus() {
   $('hint').classList.toggle('coverage-note', !covered);
   let hint = view === 'year' ? '点击日期写计划' : '上下滚动翻月 · 点击日期写计划';
   if (editor) hint = 'Tab 后一天 · Shift + Tab 前一天';
+  else if (view==='month' && [...cells.values()].some(c=>c.body)) hint = '拖动手柄改期 · 右键重复计划 · 滚动翻月';
   $('hint').textContent = covered ? hint : '该年份仅标周末';
 }
 
@@ -416,6 +451,7 @@ function renderPreview(cell, body) {
     text.dataset.start = offset;
     previewText(text, runs);
     line.append(text);
+    if (plain.trim()) plans.attach(line,{date:cell.date,body,index});
     fragment.append(line);
     offset += plain.length + 1;
   }
@@ -474,7 +510,7 @@ function previewSelection(cell) {
   if (from != null && to != null) return [from, to];
 }
 function onCellClick(cell, event) {
-  if (!loaded || event.target.closest('.inline-editor')) return;
+  if (!loaded || plans.busy() || event.target.closest('.inline-editor,.plan-grip')) return;
   if (event.target.closest('.day-notes')) {
     afterComposition(() => showBook({date:cell.date, create:!bookDates.has(cell.date)}));
     return;
@@ -808,7 +844,8 @@ $('resolve').addEventListener('click', async () => {
 });
 function closeDialog(dialog) {
   if (dialog.id === 'full') afterComposition(closeFull);
-  else if (dialog.id === 'preferences') dialog.close();
+  else if (dialog.id === 'plan-actions' && !plans.busy()) dialog.close();
+  else if (dialog.id === 'preferences' && !updates.installing()) dialog.close();
   else if (dialog.id === 'connection' && !connecting) dialog.close();
   else if (dialog.id === 'conflict' && !workingOnConflict) { dialog.close(); conflictView = null; }
 }
@@ -821,6 +858,7 @@ for (const dialog of document.querySelectorAll('dialog')) {
     button.addEventListener('click', () => closeDialog(dialog));
   }
 }
+$('status').onclick=()=>$('settings').click();
 $('settings').addEventListener('click', () => afterComposition(() => {
   pageTurn.cancel();
   finishEditor();
@@ -915,7 +953,7 @@ if (!window.__TAURI_INTERNALS__) {
   });
 }
 bindMonthWheel($('month-sheet'), {
-  canNavigate: () => view === 'month' && !editor?.composing && !document.querySelector('dialog[open]'),
+  canNavigate: () => !plans.dragging() && view === 'month' && !editor?.composing && !document.querySelector('dialog[open]'),
   onStep: direction => switchMonth(stepMonth(month, direction), direction, { playSound: true }),
 });
 $('today').addEventListener('click', () => afterComposition(() => {
@@ -952,6 +990,7 @@ function updateToday() {
     const oldMonth = today.slice(0, 7);
     void ensureBackup();
     today = now;
+    scheduleRead();
     if (view === 'year') {
       if (overviewMonth === oldMonth) overviewMonth = now.slice(0, 7);
       showYear(overviewMonth.slice(0, 4));
@@ -1000,7 +1039,7 @@ window.riliPrepareClose = async () => {
   }
   editor?.note.flush();
   commit(editor);
-  if (workingOnConflict || connecting) return false;
+  if (workingOnConflict || connecting || plans.busy() || updates.installing()) return false;
   if (book && !await book.settle()) return false;
   await appearance.settle();
   return writes.settle();
@@ -1050,7 +1089,7 @@ updateToday();
 async function initialize() {
   try {
     await window.__TAURI__.event.listen('calendar-navigate', event => navigate(event.payload));
-    await window.__TAURI__.event.listen('book-changed', () => notebook().then(b => b.external()));
+    await window.__TAURI__.event.listen('book-changed', () => {scheduleRead();return notebook().then(b => b.external());});
     await window.__TAURI__.event.listen('book-error', e => showError($('shortcut-error'), e.payload));
     await window.__TAURI__.event.listen('calendar-changed', scheduleRead);
   }

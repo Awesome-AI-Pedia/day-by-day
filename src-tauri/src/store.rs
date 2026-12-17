@@ -1,7 +1,7 @@
 use anyhow::{ensure, Result};
 use chrono::NaiveDate;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::path::Path;
 use std::time::Duration;
@@ -86,7 +86,38 @@ const PENDING: &str =
     "(body<>base OR alternate IS NOT NULL OR inflight IS NOT NULL OR delete_requested)";
 const CONFLICTED: &str = "alternate IS NOT NULL";
 
+#[derive(Deserialize)]
+pub struct PlanEdit {
+    date: String,
+    before: String,
+    body: String,
+}
+
 impl Store {
+    pub fn edit_plans(&self, edits: Vec<PlanEdit>) -> Result<()> {
+        ensure!((1..=367).contains(&edits.len()), "请选择要修改的日期");
+        let mut seen = std::collections::HashSet::new();
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        for edit in edits {
+            ensure!(seen.insert(edit.date.clone()), "日期重复");
+            Self::update_in(&tx, &edit.date, |day| {
+                ensure!(day.conflict.is_none(), "{} 有冲突，请先处理", day.date);
+                ensure!(
+                    day.body == edit.before,
+                    "{} 的内容已变化，请刷新后重试",
+                    day.date
+                );
+                if day.body != edit.body {
+                    day.body = edit.body;
+                    day.record_delete_intent();
+                }
+                Ok(())
+            })?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
@@ -375,10 +406,20 @@ impl Store {
     }
 
     fn update(&self, date: &str, change: impl FnOnce(&mut Day) -> Result<()>) -> Result<()> {
-        validate_date(date)?;
         // 先占用写事务，防止两个进程从同一旧版本分别构造覆盖写。
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-        let previous = read_day(&tx, date)?;
+        Self::update_in(&tx, date, change)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn update_in(
+        tx: &Transaction<'_>,
+        date: &str,
+        change: impl FnOnce(&mut Day) -> Result<()>,
+    ) -> Result<()> {
+        validate_date(date)?;
+        let previous = read_day(tx, date)?;
         let mut day = previous.clone();
         change(&mut day)?;
         if day != previous {
@@ -403,7 +444,6 @@ impl Store {
                 ],
             )?;
         }
-        tx.commit()?;
         Ok(())
     }
 }
@@ -539,6 +579,37 @@ mod tests {
 
     fn memory() -> Store {
         Store::open(Path::new(":memory:")).unwrap()
+    }
+
+    #[test]
+    fn plan_move_is_atomic_across_years_and_rejects_stale_targets() -> Result<()> {
+        let db = memory();
+        let from = "2026-12-31";
+        let to = "2027-01-01";
+        db.edit(from, "", "跨年")?;
+        db.ack(from, "跨年", Some("sha"))?;
+        db.edit(to, "", "会议")?;
+        let changes = |before: &str| {
+            vec![
+                PlanEdit {
+                    date: from.into(),
+                    before: "跨年".into(),
+                    body: String::new(),
+                },
+                PlanEdit {
+                    date: to.into(),
+                    before: before.into(),
+                    body: "会议\n跨年".into(),
+                },
+            ]
+        };
+        assert!(db.edit_plans(changes("")).is_err());
+        assert_eq!(db.day(from)?.body, "跨年");
+        db.edit_plans(changes("会议"))?;
+        assert!(db.day(from)?.delete_requested);
+        assert_eq!(db.day(to)?.body, "会议\n跨年");
+        assert_eq!(db.counts()?, (2, 0));
+        Ok(())
     }
 
     #[test]
