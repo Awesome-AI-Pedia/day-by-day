@@ -82,6 +82,15 @@ void book_install_notifications(void) {
     UNUserNotificationCenter.currentNotificationCenter.delegate = delegate;
 }
 
+void book_watch_wake(void (*callback)(void)) {
+    [NSWorkspace.sharedWorkspace.notificationCenter
+        addObserverForName:NSWorkspaceDidWakeNotification object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
+            (void)event;
+            callback();
+        }];
+}
+
 // Called on a worker thread. Never wait on the Cocoa main queue.
 // These calls run on worker threads. A sync or launch must never prompt the
 // user for permission. Only an explicit choice in the UI calls plan_authorize.

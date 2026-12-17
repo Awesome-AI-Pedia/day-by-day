@@ -205,10 +205,17 @@ async function refresh() {
 
 const schedule = syncSettings(nowMs, () => {
   startupPending = false;
+  resumePending = false;
+  retrySync = null;
   updateStatus();
   maybeAutoSync();
 });
 let startupPending = false;
+let resumePending = false;
+let awayAt = null;
+const resumeCooldown = 5 * 60_000;
+const retryDelays = [30_000,120_000];
+let retrySync = null;
 let scheduleReady = false;
 const LAST_SYNC_AT_KEY = 'rili.sync.lastAt';
 let syncing = false;
@@ -220,6 +227,7 @@ let lastCheckAt = lastSyncAt;
 try {lastCheckAt = Math.max(lastSyncAt,Number(localStorage.getItem('rili.sync.lastCheck')) || 0);} catch {}
 let syncTimer;
 let lastAttemptAt = 0;
+let lastProbeAttemptAt = 0;
 function nowMs() {
   return new Date().getTime();
 }
@@ -257,17 +265,35 @@ function maybeAutoSync(startup = false) {
   const now = nowMs();
   const last = Math.max(lastSyncAt,lastAttemptAt,schedule.reset);
   const delay = last + schedule.minutes * 60000 - now;
-  if (!last || now < last || delay <= 0) void runSync();
-  else if (startupPending) void runSync(true);
-  else syncTimer = setTimeout(maybeAutoSync,Math.min(delay,2147483647));
+  if (!last || now < last || delay <= 0) {
+    void runSync(false,0);
+    return;
+  }
+  if (retrySync && now>=retrySync.at) {
+    void runSync(retrySync.pullOnly,retrySync.attempt);
+    return;
+  }
+  const lastProbe=Math.max(lastCheckAt,lastProbeAttemptAt);
+  const canCatchUp=resumePending && schedule.resume && !retrySync &&
+    (!lastProbe || now<lastProbe || now-lastProbe>=resumeCooldown);
+  resumePending=false;
+  if (startupPending || canCatchUp) {
+    void runSync(true,0);
+    return;
+  }
+  const next=retrySync ? Math.min(delay,retrySync.at-now) : delay;
+  syncTimer = setTimeout(maybeAutoSync,Math.min(next,2147483647));
 }
 
-async function runSync(pullOnly = false) {
+async function runSync(pullOnly = false, attempt = null) {
   if (!snapshot.repo || snapshot.signedOut || syncing || blockedAuth || !navigator.onLine) return;
   startupPending = false;
+  resumePending = false;
+  retrySync = null;
   syncing = true;
   clearTimeout(syncTimer);
-  if (!pullOnly) lastAttemptAt = nowMs();
+  lastProbeAttemptAt = nowMs();
+  if (!pullOnly && !attempt) lastAttemptAt = lastProbeAttemptAt;
   updateStatus();
   try {
     if (!await writes.settle() || (book && !await book.settle())) throw Error('本机保存失败，请重试');
@@ -293,6 +319,10 @@ async function runSync(pullOnly = false) {
     lastSyncError = String(error);
   } finally {
     blockedAuth = /AUTH_REQUIRED|\b401\b|令牌失效/i.test(lastSyncError);
+    if (schedule.enabled && !blockedAuth && attempt!==null && retryDelays[attempt] &&
+        /网络|请求超时|无法连接 GitHub|HTTP 5\d\d|重新读取远端版本|error sending request|network|timed? out/i.test(lastSyncError)) {
+      retrySync={pullOnly,attempt:attempt+1,at:nowMs()+retryDelays[attempt]};
+    }
     syncing = false;
     updateStatus();
     maybeAutoSync();
@@ -327,7 +357,8 @@ function updateStatus() {
     else if (!writes.size && !snapshot.conflicts) detail.push('没有待上传的修改');
     if (snapshot.conflicts) detail.push(snapshot.conflicts+' 个日期有冲突');
     if (linked && !syncing) {
-      const due=Math.max(lastSyncAt,lastAttemptAt,schedule.reset)+schedule.minutes*60000;
+      const regular=Math.max(lastSyncAt,lastAttemptAt,schedule.reset)+schedule.minutes*60000;
+      const due=retrySync ? Math.min(regular,retrySync.at) : regular;
       if (!schedule.enabled) detail.push('自动同步已关闭');
       else if (navigator.onLine && due>nowMs()) detail.push('下次检查 · '+formatSyncTime(due));
     }
@@ -881,6 +912,7 @@ function closeDialog(dialog) {
   if (dialog.id === 'full') afterComposition(closeFull);
   else if (dialog.id === 'agenda' && !agenda.busy()) dialog.close();
   else if (dialog.id === 'plan-actions' && !plans.busy()) dialog.close();
+  else if (dialog.id === 'carry-dialog' && !plans.busy()) dialog.close();
   else if (dialog.id === 'preferences' && !updates.installing()) dialog.close();
   else if (dialog.id === 'connection' && !connecting) dialog.close();
   else if (dialog.id === 'conflict' && !workingOnConflict) { dialog.close(); conflictView = null; }
@@ -1054,10 +1086,20 @@ function resume() {
   if (readError) refresh().then(ok => { if (ok) maybeAutoSync(!scheduleReady); });
   else { updateStatus(); maybeAutoSync(); }
 }
+function returnToCalendar(wake=false) {
+  const now=nowMs();
+  if (schedule.enabled && schedule.resume && (wake || awayAt!==null && now-awayAt>=resumeCooldown)) {
+    resumePending=true;
+  }
+  if (!wake) awayAt=null;
+  resume();
+}
+function leaveCalendar() { awayAt ??= nowMs(); }
 window.addEventListener('online', resume);
-window.addEventListener('focus', resume);
+window.addEventListener('blur',leaveCalendar);
+window.addEventListener('focus',()=>{ if (!document.hidden) returnToCalendar(); });
 window.addEventListener('offline', updateStatus);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
+document.addEventListener('visibilitychange',()=>{ if (document.hidden) leaveCalendar(); else returnToCalendar(); });
 new ResizeObserver(scheduleMeasure).observe($('days'));
 document.fonts.ready.then(scheduleMeasure);
 
@@ -1131,7 +1173,10 @@ mountMonth();
 updateToday();
 async function initialize() {
   try {
-    await window.__TAURI__.event.listen('calendar-navigate', event => navigate(event.payload));
+    await window.__TAURI__.event.listen('calendar-navigate', event => {
+      if (event.payload==='sync-wake') returnToCalendar(true);
+      else navigate(event.payload);
+    });
     await window.__TAURI__.event.listen('book-changed', () => {scheduleRead();return notebook().then(b => b.external());});
     await window.__TAURI__.event.listen('book-error', e => showError($('shortcut-error'), e.payload));
     await window.__TAURI__.event.listen('calendar-changed', scheduleRead);

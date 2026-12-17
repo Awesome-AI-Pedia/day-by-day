@@ -1,5 +1,5 @@
 import {stepDay,stepMonth} from './calendar.mjs';
-import {movePlans,plan,repeatDates,repeatLine,unfinished} from './plan-lines.mjs';
+import {carryChoices,movePlans,plan,repeatDates,repeatLine} from './plan-lines.mjs';
 import {details,scheduleLine} from './schedule.mjs';
 import {scheduleFields} from './quick-plan.mjs';
 import {authorizePlans} from './plan-reminders.mjs';
@@ -7,6 +7,7 @@ import {authorizePlans} from './plan-reminders.mjs';
 const $=id=>document.getElementById(id);
 const lines=body=>body.split(/\r\n?|\n/);
 const dialog=$('plan-actions');
+const carryDialog=$('carry-dialog');
 const error=$('plan-error');
 
 export function planActions({invoke,prepare,refresh,today,month,turn,ready,activate}) {
@@ -78,7 +79,7 @@ export function planActions({invoke,prepare,refresh,today,month,turn,ready,activ
   async function run(work) {
     if (busy) return;
     busy=true;
-    $('plan-apply').disabled=true;
+    $('plan-apply').disabled=$('carry-apply').disabled=true;
     $('plan-undo').disabled=true;
     error.textContent='';
     try {
@@ -86,17 +87,20 @@ export function planActions({invoke,prepare,refresh,today,month,turn,ready,activ
       const {edits,message,reverse}=await work();
       if (edits.length) await invoke('edit_plans',{edits});
       if (dialog.open) dialog.close();
+      if (carryDialog.open) carryDialog.close();
       notice(message,reverse || !edits.length ? null : edits.filter(e=>e.body!==e.before)
         .map(({date,before,body})=>({date,before:body,body:before})));
     } catch(e) {
       const message=e.message || String(e);
       if (dialog.open) error.textContent=message;
+      else if (carryDialog.open) $('carry-error').textContent=message;
       else notice(message);
     } finally {
       await refresh();
       busy=false;
       $('plan-apply').disabled=false;
       $('plan-undo').disabled=false;
+      updateCarryApply();
     }
   }
   $('plan-undo').onclick=()=>{
@@ -148,15 +152,47 @@ export function planActions({invoke,prepare,refresh,today,month,turn,ready,activ
     });
   };
 
-  let lastDay, lastBody;
+  let lastDay,lastBody,carrySource;
+  const checkedChoices=()=>Array.from($('carry-choices').querySelectorAll('input:checked'),input=>Number(input.value));
+  function updateCarryApply() {
+    const count=checkedChoices().length;
+    $('carry-apply').disabled=busy || !count;
+    $('carry-apply').textContent=count ? `移到今天 · ${count} 条` : '移到今天';
+  }
+  $('carry-choices').onchange=updateCarryApply;
+  $('carry-form').onsubmit=event=>{
+    event.preventDefault();
+    if (busy || !carrySource || !checkedChoices().length) return;
+    if (carrySource.target!==today()) {
+      $('carry-error').textContent='日期已变更，请关闭后重新选择。';
+      return;
+    }
+    $('carry-error').textContent='';
+    void move({...carrySource,index:checkedChoices()},carrySource.target);
+  };
   function carry(date,body) {
     if (date===lastDay && body===lastBody) return;
     lastDay=date;
     lastBody=body;
-    const count=unfinished(body).length;
-    $('carry-plans').hidden=!count;
-    $('carry-plans').textContent='昨天 '+count+' 条未完成 · 移到今天';
-    $('carry-plans').onclick=()=>void move({date,body},today());
+    const choices=carryChoices(body);
+    $('carry-plans').hidden=!choices.length;
+    $('carry-plans').textContent=`昨天 ${choices.length} 条未完成 · 顺延`;
+    $('carry-plans').onclick=()=>{
+      if (busy || !ready() || carryDialog.open) return;
+      carrySource={date,body,target:today()};
+      $('carry-error').textContent='';
+      $('carry-choices').replaceChildren(...choices.map(({index,title})=>{
+        const label=document.createElement('label');
+        const input=document.createElement('input');
+        input.type='checkbox';
+        input.checked=true;
+        input.value=String(index);
+        label.append(input,document.createTextNode(title));
+        return label;
+      }));
+      updateCarryApply();
+      carryDialog.showModal();
+    };
   }
   function cancel() {
     if (!drag) return;

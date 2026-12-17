@@ -15,6 +15,7 @@ extern "C" {
     fn book_register(choice: i32, callback: extern "C" fn()) -> i32;
     fn book_save_file(name: *const std::ffi::c_char, bytes: *const u8, size: usize) -> i32;
     fn book_install_notifications();
+    fn book_watch_wake(callback: extern "C" fn());
     fn book_test_notification() -> i32;
     fn book_notification(id: *const std::ffi::c_char, seconds: f64) -> i32;
     fn plan_authorize() -> i32;
@@ -23,7 +24,16 @@ extern "C" {
 
 pub fn setup(app: &AppHandle) {
     let _ = APP.set(app.clone());
-    unsafe { book_install_notifications() };
+    unsafe {
+        book_install_notifications();
+        book_watch_wake(wake);
+    }
+}
+
+extern "C" fn wake() {
+    if let Some(app) = APP.get() {
+        let _ = app.emit_to("main", "calendar-navigate", "sync-wake");
+    }
 }
 
 extern "C" fn jot() {

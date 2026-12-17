@@ -101,7 +101,7 @@
       <div id="repeat-options" hidden>
         <label for="plan-period">重复周期</label>
         <select id="plan-period">
-          <option value="daily">每天</option><option value="weekly">每周同一天</option>
+          <option value="daily">每天</option><option value="workday">中国大陆工作日（含补班）</option><option value="weekly">每周同一天</option>
           <option value="monthly">每月同一天，短月取月末</option><option value="last">每月最后一天</option>
         </select>
         <label for="plan-count">新增次数</label>
@@ -110,6 +110,15 @@
       </div>
       <p id="plan-error" class="error" role="alert"></p>
       <div class="actions"><button type="button" data-close>取消</button><button id="plan-apply" class="primary">移动计划</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="carry-dialog" aria-labelledby="carry-title">
+    <form class="panel" id="carry-form">
+      <header><h2 id="carry-title">顺延昨天的计划</h2><button type="button" class="dismiss" data-close aria-label="关闭"></button></header>
+      <div id="carry-choices" role="group" aria-label="选择移到今天的计划"></div>
+      <p id="carry-error" class="error" role="alert"></p>
+      <div class="actions"><button type="button" data-close>取消</button><button id="carry-apply" class="primary">移到今天</button></div>
     </form>
   </dialog>
 
@@ -246,6 +255,10 @@
         <div class="setting-row settings-panel" id="startup-row">
           <label class="setting-copy" for="sync-startup">启动时检查云端内容<small>间隔未到时只下载更新，保留本机草稿。</small></label>
           <input id="sync-startup" class="switch" type="checkbox" role="switch" checked>
+        </div>
+        <div class="setting-row settings-panel" id="resume-row">
+          <label class="setting-copy" for="sync-resume">返回时补查云端内容<small>Mac 唤醒或离开心迹 5 分钟后返回时，只下载远端变化。</small></label>
+          <input id="sync-resume" class="switch" type="checkbox" role="switch" checked>
         </div>
         <button type="button" id="github-signin" class="github-main">手动选择同步仓库</button>
         <div class="github-links">

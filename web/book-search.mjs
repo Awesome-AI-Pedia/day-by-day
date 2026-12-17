@@ -1,7 +1,8 @@
 import {el, field, action} from './book-ui.mjs';
 import {icon} from './book-icons.mjs';
 import {noteLine} from './note-format.mjs';
-import {dateKey} from './calendar.mjs';
+import {dateKey,localDate,stepDay,stepMonth} from './calendar.mjs';
+import {timing} from './schedule.mjs';
 import initials from './initials.mjs';
 
 function hit(text,term) {
@@ -28,16 +29,67 @@ function highlight(node,text,terms,clip = false) {
   else node.append(text.slice(start,match[0]),el('mark','',text.slice(...match)),text.slice(match[1],end));
 }
 
-async function searchDays(invoke,terms,date,current) {
+function searchQuery(query, now) {
+  const today=dateKey(now);
+  const recent=/^最近(?:修改|编辑)(?:[\s,，:：]+|$)/.exec(query);
+  if (recent) return {words:query.slice(recent[0].length),recent:true,start:stepDay(today,-6),end:today};
+  const exact=/^(\d{4}-\d{2}-\d{2})(?:[\s,，:：]+|$)/.exec(query);
+  if (exact && !exact[1].startsWith('0000') && dateKey(localDate(exact[1]))===exact[1]) {
+    return {words:query.slice(exact[0].length),start:exact[1],end:exact[1]};
+  }
+  const relative=/^(本周|上周|下周|本月|上个月|上月|下个月|下月|今天|昨天|明天)(?=未完成|已完成|[\s,，:：]|$)/.exec(query);
+  let words=relative ? query.slice(relative[0].length).replace(/^[\s,，:：]+/,'') : query;
+  const status=/^(未完成|已完成)(?:[\s,，:：]+|$)/.exec(words);
+  if (status) words=words.slice(status[0].length);
+  const done=status ? status[1]==='已完成' : undefined;
+  if (!relative) return {words,done};
+  const period=relative[1];
+  if (period.endsWith('周')) {
+    const weekday=(now.getDay()+6)%7;
+    const monday=stepDay(today,({'上周':-7,'本周':0,'下周':7})[period]-weekday);
+    return {words,done,start:monday,end:stepDay(monday,6)};
+  }
+  if (period.endsWith('月')) {
+    const month=stepMonth(today,period.startsWith('上')?-1:period.startsWith('下')?1:0);
+    return {words,done,start:month+'-01',end:stepDay(stepMonth(month,1)+'-01',-1)};
+  }
+  const date=stepDay(today,period==='昨天'?-1:period==='明天'?1:0);
+  return {words,done,start:date,end:date};
+}
+
+function matchingPlans(day,terms,start,end,done) {
+  const matches=[];
+  let offset=0;
+  for (const raw of day.body.split(/\r\n?|\n/)) {
+    const {runs,task}=noteLine(raw);
+    const text=runs.map(r=>r.insert).join('');
+    const item=timing(text,task);
+    const lineOffset=offset;
+    offset+=text.length+1;
+    if (!item.title || (done!==undefined && done!==item.done)) continue;
+    if ((start && stepDay(day.date,item.days-1)<start) || (end && day.date>end)) continue;
+    const titleDate=start && day.date<start ? start : day.date;
+    if (!terms.every(term=>titleDate.includes(term) || day.date.includes(term) || hit(text,term))) continue;
+    const range=(findHit(text,terms) || [item.prefix.length,text.length]).map(n=>n+lineOffset);
+    matches.push({date:day.date,title:titleDate===day.date ? day.date : `${titleDate} · 自 ${day.date}`,detail:text,range});
+  }
+  return matches;
+}
+
+async function searchDays(invoke,terms,start,end,done,current) {
   const days = [];
   // A literal term narrows the SQLite scan. Initials are resolved on decoded text.
-  const query = date || terms.find(t => !/^[a-z]{2,}$/.test(t)) || '';
+  const query = terms.find(t => !/^[a-z]{2,}$/.test(t) && (!start || !/^\d{4}[-/]/.test(t))) || '';
+  const from=start ? stepDay(start,-365) : null;
   let before = null;
   while (current()) {
-    const page = await invoke('notebook_search_days',{query,before}) || [];
+    const page = await invoke('notebook_search_days',{query,before,start:from,end:end || null}) || [];
     if (!current()) break;
     for (const day of page) {
-      if (date && date !== day.date) continue;
+      if (start || end || done!==undefined) {
+        days.push(...matchingPlans(day,terms,start,end,done));
+        continue;
+      }
       const body = day.body.split(/\r\n?|\n/).map(line =>
         noteLine(line).runs.map(r => r.insert).join('')).join('\n');
       if (terms.every(t => day.date.includes(t) || hit(body,t))) {
@@ -54,7 +106,7 @@ export function globalSearch({invoke,store,notes,folders,tagsOf,preview,openNote
   const dialog = el('dialog','bk-dialog finder');
   dialog.setAttribute('aria-label','全局搜索');
   const bar = el('div','finder-bar');
-  const input = field('搜索笔记和计划，支持拼音首字母和多个关键词','search');
+  const input = field('搜索笔记和计划，试试「本周未完成」','search');
   input.spellcheck = false;
   input.setAttribute('role','combobox');
   input.setAttribute('aria-controls','finder-list');
@@ -164,8 +216,12 @@ export function globalSearch({invoke,store,notes,folders,tagsOf,preview,openNote
 
   function update() {
     const query = input.value.trim();
-    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const {words,start,end,done,recent}=searchQuery(query,new Date());
+    const terms = words.toLowerCase().split(/\s+/).filter(Boolean);
     const onlyNotes = scope !== 'day' && (tag.value || folder.value);
+    const planStart=day.value || start;
+    const planEnd=day.value || end;
+    const dateCompatible=!day.value || !start || day.value>=start && day.value<=end;
     const filtered = !!(query || day.value || onlyNotes);
     tag.disabled = folder.disabled = scope === 'day';
     toggle.classList.toggle('filtered',!!(day.value || onlyNotes));
@@ -184,11 +240,13 @@ export function globalSearch({invoke,store,notes,folders,tagsOf,preview,openNote
         const saved = await ready;
         if (!current()) return;
         const results = [];
-        if (scope !== 'day') {
-          const available = notes().filter(n => !n.deleted && (!n.private || (store.unlocked && query)))
+        if (scope !== 'day' && done===undefined) {
+          const available = notes().filter(n => !n.deleted && (!n.private || (store.unlocked && words)))
             .sort((a,b) => b.updated-a.updated);
           for (const n of available) {
-            if (day.value && n.date !== day.value && dateKey(new Date(n.updated)) !== day.value) continue;
+            const updated=dateKey(new Date(n.updated));
+            if (day.value && n.date !== day.value && updated !== day.value) continue;
+            if (start && ![updated,...(recent ? [] : [n.date])].some(date=>date>=start && date<=end)) continue;
             if (tag.value && !tagsOf(n).includes(tag.value)) continue;
             if (folder.value && (folder.value === 'inbox' ? n.folder : n.folder !== folder.value)) continue;
             if (!terms.every(t => hit(n.title,t) || hit(n.tags,t) || hit(preview(n),t))) continue;
@@ -198,8 +256,8 @@ export function globalSearch({invoke,store,notes,folders,tagsOf,preview,openNote
             if (!filtered && results.length >= 5) break;
           }
         }
-        if (scope !== 'note' && !onlyNotes && filtered) {
-          const days = await searchDays(invoke,terms,day.value,current);
+        if (scope !== 'note' && !onlyNotes && !recent && dateCompatible && filtered) {
+          const days = await searchDays(invoke,terms,planStart,planEnd,done,current);
           if (!current()) return;
           for (const item of days) results.push(item);
         }

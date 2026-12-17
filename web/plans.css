@@ -24,7 +24,10 @@
 .plan-row { display:flex; gap:8px; }
 .plan-row button,#app-update { flex:none; }
 #repeat-preview,#sync-detail { display:block; margin-top:6px; color:var(--muted); font:400 12px/1.6 var(--body-font); }
-#plan-error:empty,#sync-detail[hidden] { display:none; }
+#plan-error:empty,#carry-error:empty,#sync-detail[hidden] { display:none; }
+#carry-choices { display:grid; gap:6px; max-height:45vh; overflow:auto; }
+#carry-choices label { display:flex; gap:10px; align-items:start; padding:8px 4px; margin:0; overflow-wrap:anywhere; cursor:pointer; }
+#carry-choices input { flex:none; accent-color:var(--pine); }
 #status:hover { text-decoration:underline; text-underline-offset:3px; }
 #carry-plans { padding:3px 9px; background:var(--paper); border-radius:10px; }
 #carry-plans:not([hidden]) + #hint { display:none; }

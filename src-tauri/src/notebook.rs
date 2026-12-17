@@ -168,14 +168,21 @@ impl Store {
             })?)
     }
 
-    fn search_days(&self, query: &str, before: Option<&str>) -> Result<Vec<DayMatch>> {
+    fn search_days(
+        &self,
+        query: &str,
+        before: Option<&str>,
+        start: Option<&str>,
+        end: Option<&str>,
+    ) -> Result<Vec<DayMatch>> {
         // The WebView decodes rich text runs before matching phrases across style boundaries.
         let mut statement = self.db.prepare(
             "SELECT date,body FROM days WHERE body<>'' AND (?2 IS NULL OR date<?2)
+             AND date BETWEEN coalesce(?3,'0001-01-01') AND coalesce(?4,'9999-12-31')
              AND (instr(lower(body),lower(?1))>0 OR instr(date,?1)>0 OR instr(body,'<!--rili:format-v1-->')>0)
              ORDER BY date DESC LIMIT 100",
         )?;
-        let rows = statement.query_map(params![query.trim(), before], |r| {
+        let rows = statement.query_map(params![query.trim(), before, start, end], |r| {
             Ok(DayMatch {
                 date: r.get(0)?,
                 body: r.get(1)?,
@@ -245,9 +252,11 @@ pub fn notebook_search_days(
     state: State<Calendar>,
     query: String,
     before: Option<String>,
+    start: Option<String>,
+    end: Option<String>,
 ) -> Result<Vec<DayMatch>, String> {
     lock(&state.store)
-        .and_then(|db| db.search_days(&query, before.as_deref()))
+        .and_then(|db| db.search_days(&query, before.as_deref(), start.as_deref(), end.as_deref()))
         .map_err(message)
 }
 
@@ -715,21 +724,32 @@ mod tests {
         for n in 1..=101 {
             db.edit(&format!("{n:04}-01-01"), "", "ABC %_")?;
         }
-        assert_eq!(db.search_days("", None)?.len(), 100);
-        assert!(db.search_days("a%", None)?.is_empty());
-        let days = db.search_days("abc %_", None)?;
+        assert_eq!(db.search_days("", None, None, None)?.len(), 100);
+        assert!(db.search_days("a%", None, None, None)?.is_empty());
+        let days = db.search_days("abc %_", None, None, None)?;
         assert_eq!(days.len(), 100);
         assert_eq!(days[0].date, "0101-01-01");
-        let tail = db.search_days("abc %_", Some(&days.last().unwrap().date))?;
+        let tail = db.search_days("abc %_", Some(&days.last().unwrap().date), None, None)?;
         assert_eq!(tail.len(), 1);
         assert_eq!(tail[0].date, "0001-01-01");
-        assert_eq!(db.search_days("0003-01", None)?.len(), 1);
+        assert_eq!(db.search_days("0003-01", None, None, None)?.len(), 1);
+        let bounded = db.search_days("", None, Some("0002-01-01"), Some("0003-01-01"))?;
+        assert_eq!(
+            bounded
+                .iter()
+                .map(|day| day.date.as_str())
+                .collect::<Vec<_>>(),
+            ["0003-01-01", "0002-01-01"]
+        );
         db.edit(
             "2028-02-29",
             "",
             "春<strong>游</strong><!--rili:format-v1-->",
         )?;
-        assert_eq!(db.search_days("春游", None)?[0].date, "2028-02-29");
+        assert_eq!(
+            db.search_days("春游", None, None, None)?[0].date,
+            "2028-02-29"
+        );
         Ok(())
     }
 }

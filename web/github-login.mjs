@@ -273,6 +273,7 @@ export function githubLogin({invoke,connected,busy}) {
     $('logout').hidden = !bound || !!snapshot.signedOut;
     $('signin').textContent = bound ? '重新授权原仓库' : '手动选择同步仓库';
     document.getElementById('startup-row').hidden = !bound;
+    document.getElementById('resume-row').hidden = !bound;
     home();
     const id = session;
     config = {};

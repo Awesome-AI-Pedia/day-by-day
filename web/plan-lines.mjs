@@ -1,6 +1,7 @@
 import {localDate,stepDay,stepMonth} from './calendar.mjs';
 import {noteLine,toggleNoteTask} from './note-format.mjs';
 import {details} from './schedule.mjs';
+import {hasHolidayYear,holidayFor} from './holidays.mjs';
 
 const split = body => body.split(/\r\n?|\n/);
 const newline = body => body.match(/\r\n?|\n/)?.[0] || '\n';
@@ -17,6 +18,14 @@ export function unfinished(body) {
   return split(body).filter(canCarry);
 }
 
+export function carryChoices(body) {
+  return split(body).flatMap((line,index)=>{
+    if (!canCarry(line)) return [];
+    const {title,time}=details(line);
+    return [{index,title:time ? time+' '+title : title}];
+  });
+}
+
 export function append(body, lines) {
   const nl=newline(body);
   return body + (body && !/[\r\n]$/.test(body) ? nl : '') + lines.join(nl);
@@ -24,9 +33,14 @@ export function append(body, lines) {
 
 export function movePlans(source, target, index) {
   const lines=split(source);
-  const selected=index===undefined ? unfinished(source) : lines.slice(index,index+1);
-  if (!selected.length || !plan(selected[0]).text) throw Error('没有可移动的计划');
-  const remaining=lines.filter((line,i)=>index===undefined ? !canCarry(line) : i!==index);
+  const indices=new Set(index===undefined ? carryChoices(source).map(choice=>choice.index) :
+    Array.isArray(index) ? index : [index]);
+  const selected=lines.filter((line,i)=>indices.has(i));
+  if (!selected.length || selected.length!==indices.size ||
+      selected.some(line=>Array.isArray(index) ? !canCarry(line) : !plan(line).text)) {
+    throw Error('没有可移动的计划');
+  }
+  const remaining=lines.filter((_,i)=>!indices.has(i));
   return {source:remaining.some(line=>line.trim()) ? remaining.join(newline(source)) : '',
           target:append(target,selected),count:selected.length};
 }
@@ -35,6 +49,17 @@ export function movePlans(source, target, index) {
 export function repeatDates(start,kind,count) {
   if (!Number.isInteger(count) || count<1 || count>366) throw Error('请填写 1 到 366 之间的次数');
   const dates=[];
+  if (kind==='workday') {
+    let date=start;
+    while (dates.length<count) {
+      date=stepDay(date,1);
+      const year=date.slice(0,4);
+      if (!hasHolidayYear(year)) throw Error(`尚未收录 ${year} 年放假安排，请减少次数或选择其他周期。`);
+      const holiday=holidayFor(date);
+      if (holiday ? holiday.kind==='work' : (localDate(date).getDay()+6)%7<5) dates.push(date);
+    }
+    return dates;
+  }
   const first=localDate(start);
   let month=start.slice(0,7);
   while (dates.length<count) {

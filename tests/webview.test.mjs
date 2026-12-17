@@ -864,7 +864,8 @@ const notebookFixture = bootstrap + `
       return args.rev+1;
     }
     if (name === 'notebook_search_days') return [...fixture.rows.values()]
-      .filter(d => (!args.before || d.date < args.before) && (d.body.includes(args.query) || d.date.includes(args.query) || d.body.includes('<!--rili:format-v1-->')))
+      .filter(d => (!args.before || d.date < args.before) && (!args.start || d.date >= args.start) &&
+        (!args.end || d.date <= args.end) && (d.body.includes(args.query) || d.date.includes(args.query) || d.body.includes('<!--rili:format-v1-->')))
       .sort((a,b) => b.date.localeCompare(a.date)).slice(0,100);
     if (name === 'vault_create') return {config:'fixture',recovery:'RILI-TEST'};
     if (name === 'vault_seal') return btoa(encodeURIComponent(args.plain));
@@ -1080,6 +1081,38 @@ test('多关键词、首字母、标签、文件夹与日期筛选，直接定�
   await until("getSelection().toString()==='展览'");
 });
 
+test('搜索本周未完成能定位跨年条目，按月筛选和最近修改可组合关键词', {skip:!available,timeout:20000}, async t=>{
+  const {evaluate,command,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture+`
+    clockDate=[2027,0,4,12];
+    const dayFixture=(date,body)=>fixture.rows.set(date,{date,body,revision:1});
+    dayFixture('2026-12-31','〔5天〕 春游');
+    dayFixture('2027-01-04','- [x] 春游\\n安排周报\\n复核计划');
+    for (const [id, title, updated] of [
+      ['old','旧版旅行笔记',new Date(2026,11,1).getTime()],
+      ['fresh','近期旅行笔记',new Date(2027,0,2).getTime()]
+    ]) books.set(id,{id,rev:1,data:'<!--rili-note:'+JSON.stringify({id,title,updated})+'-->\\n行程'});
+  `});
+  await command('Page.navigate',{url});
+  await until("window.fixture?.calls.some(c=>c.name==='sync_month')");
+  await evaluate("click('#global-search')");
+  await until("!!q('.finder[open]')");
+  await evaluate("fill('.finder input','本周未完成')");
+  await until("q('.finder-foot')?.textContent.includes('3 条结果')");
+  await evaluate("fill('.finder input','本周未完成 春游')");
+  await until("q('.finder-foot')?.textContent.includes('1 条结果')");
+  assert.match(await evaluate("q('.finder-row strong').textContent"),/自 2026-12-31/);
+  await evaluate("key('Enter')");
+  await until("!!day('2026-12-31')?.querySelector('.inline-editor') && getSelection().toString()==='春游'");
+  await evaluate("click('#global-search')");
+  await until("!!q('.finder[open]')");
+  await evaluate("fill('.finder input','上个月 春游')");
+  await until("q('.finder-row strong')?.textContent==='2026-12-31'");
+  await evaluate("fill('.finder input','最近修改 旅行')");
+  await until("q('.finder-row strong')?.textContent==='近期旅行笔记'");
+  assert.equal(await evaluate("document.querySelectorAll('.finder-row').length"),1);
+});
+
 test('直接送到窗口的搜索快捷键遵守改键和关闭设置', {skip: !available, timeout:20000}, async t=>{
   const {evaluate,command,until,url}=await browser(t);
   await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture});
@@ -1190,6 +1223,42 @@ test('暂停自动同步与重启、调整间隔、关闭启动检查、离线�
   await restart(16,55);
   await until('probes().length===1');
   assert.deepEqual(await evaluate("probes()"),[true]);
+});
+
+test('返回前台补查和系统唤醒只下载，离线及短时失败恢复不改变两小时上传时点', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:notebookFixture+`
+    fixture.changes={months:[],notebook:false};
+    const baseListen=__TAURI__.event.listen;
+    __TAURI__.event.listen=async(name,cb)=>{
+      if(name==='calendar-navigate') fixture.wake=()=>cb({payload:'sync-wake'});
+      return baseListen(name,cb);
+    };
+    window.probes=()=>fixture.calls.filter(c=>c.name==='sync_probe').map(c=>c.data.pullOnly);
+    window.at=(h,m,event='focus')=>{
+      clockDate=[2026,7,16,h,m];
+      if(event==='wake')fixture.wake();
+      else window.dispatchEvent(new Event(event));
+    };
+  `});
+  await command('Page.navigate',{url});
+  await until("window.probes?.().length===1 && !q('#manual-sync').disabled");
+  await evaluate("at(12,1,'blur');at(12,4);at(12,5,'blur');at(12,10)");
+  await until("probes().length===2 && !q('#manual-sync').disabled");
+  assert.deepEqual(await evaluate("probes()"),[false,true]);
+  await evaluate("at(12,10,'wake');at(12,11,'blur');Object.defineProperty(navigator,'onLine',{configurable:true,value:false});at(12,20)");
+  assert.equal(await evaluate("probes().length"),2);
+  await evaluate("delete navigator.onLine;fixture.syncError='无法连接 GitHub';at(12,20,'online')");
+  await until("probes().length===3 && !q('#manual-sync').disabled");
+  await evaluate("fixture.syncError='';at(12,21,'wake')");
+  await until("probes().length===4 && !q('#manual-sync').disabled");
+  await evaluate("at(13,59,'wake')");
+  await until("probes().length===5 && !q('#manual-sync').disabled");
+  await evaluate("at(14,0)");
+  await until("probes().length===6 && !q('#manual-sync').disabled");
+  assert.deepEqual(await evaluate("probes()"),[false,true,true,true,true,false]);
+  await evaluate("click('#sync-resume');at(14,10,'wake')");
+  assert.equal(await evaluate('probes().length'),6);
 });
 
 const githubMock = notebookFixture+`
@@ -1328,14 +1397,16 @@ const planFixture=bootstrap+`
   };
 `;
 
-test('一键顺延可撤销，重复保留原计划，过期撤销不会覆盖新内容', {skip:!available,timeout:20000},async t=>{
+test('顺延可选择部分计划和撤销，重复保留原计划，过期撤销不会覆盖新内容', {skip:!available,timeout:20000},async t=>{
   const {command,evaluate,until,url}=await browser(t);
   await command('Page.addScriptToEvaluateOnNewDocument',{source:planFixture});
   await command('Page.navigate',{url});
   await until("window.q && !q('#carry-plans')?.hidden && q('#carry-plans')?.offsetWidth>0");
-  await evaluate("q('#carry-plans').click()");
+  await evaluate("put('2026-08-15','待办\\n- [x] 做完\\n留在昨天');fixture.changed()");
+  await until("q('#carry-plans').textContent.includes('2 条')");
+  await evaluate("q('#carry-plans').click();q('#carry-choices input[value=\"2\"]').click();q('#carry-apply').click()");
   await until("row('2026-08-16')==='开会\\n待办' && !q('#plan-undo').disabled");
-  assert.equal(await evaluate("row('2026-08-15')"),'- [x] 做完');
+  assert.equal(await evaluate("row('2026-08-15')"),'- [x] 做完\n留在昨天');
   await evaluate("q('#plan-undo').click()");
   await until("row('2026-08-16')==='开会' && !q('#plan-undo').disabled");
   await evaluate(`day('2026-08-16').querySelector('.plan-grip').click();
@@ -1346,6 +1417,21 @@ test('一键顺延可撤销，重复保留原计划，过期撤销不会覆盖�
   await evaluate("put('2026-08-23','后来编辑');q('#plan-undo').click()");
   await until("q('#plan-message').textContent.includes('内容已变化')");
   assert.equal(await evaluate("row('2026-08-23')"),'后来编辑');
+});
+
+test('工作日重复预览补班日期，跳过整个春节假期', {skip:!available,timeout:20000},async t=>{
+  const {command,evaluate,until,url}=await browser(t);
+  await command('Page.addScriptToEvaluateOnNewDocument',{source:planFixture+
+    ";clockDate=[2026,1,13,12];put('2026-02-13','值班')"});
+  await command('Page.navigate',{url});
+  await until("day('2026-02-13')?.querySelector('.plan-grip')");
+  await evaluate(`day('2026-02-13').querySelector('.plan-grip').click();
+    q('#plan-mode').value='repeat';q('#plan-period').value='workday';q('#plan-count').value=2;
+    q('#plan-period').dispatchEvent(new Event('input'));`);
+  assert.match(await evaluate("q('#repeat-preview').textContent"),/2026-02-14 到 2026-02-24/);
+  await evaluate("q('#plan-apply').click()");
+  await until("row('2026-02-24')==='值班'");
+  assert.deepEqual(await evaluate("['2026-02-14','2026-02-15','2026-02-23'].map(d=>row(d)??null)"),['值班',null,null]);
 });
 
 test('拖动手柄悬停下月箭头，跨月放置后可撤销', {skip:!available,timeout:20000},async t=>{

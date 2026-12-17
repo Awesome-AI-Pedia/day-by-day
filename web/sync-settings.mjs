@@ -10,6 +10,7 @@ export function syncSettings(now,onChange) {
   const schedule = {
     enabled: stored?.enabled !== false,
     startup: stored?.startup !== false,
+    resume: stored?.resume !== false,
     minutes: valid(stored?.minutes) ? stored.minutes : 120,
     reset: Number.isSafeInteger(stored?.reset) ? stored.reset : 0
   };
@@ -19,6 +20,7 @@ export function syncSettings(now,onChange) {
   function render() {
     $('sync-auto').checked = schedule.enabled;
     $('sync-startup').checked = schedule.startup;
+    $('sync-resume').checked = schedule.resume;
     $('sync-options').hidden = !schedule.enabled;
     select.value = presets.includes(schedule.minutes) ? String(schedule.minutes) : 'custom';
     $('sync-custom').hidden = !schedule.enabled || select.value !== 'custom';
@@ -34,6 +36,7 @@ export function syncSettings(now,onChange) {
   }
   $('sync-auto').onchange = e => change({enabled:e.target.checked});
   $('sync-startup').onchange = e => change({startup:e.target.checked},false);
+  $('sync-resume').onchange = e => change({resume:e.target.checked},false);
   select.onchange = () => {
     if (select.value !== 'custom') return change({minutes:Number(select.value)});
     $('sync-custom').hidden = false;
