@@ -1,4 +1,5 @@
 const gestureGap = 180;
+const momentumGap = 350;
 const turnDistance = 40;
 const repeatDistance = 80;
 const repeatInterval = 350;
@@ -17,7 +18,17 @@ export function bindMonthWheel(element, {canNavigate, onStep}) {
   let ignored = false;
 
   element.addEventListener('wheel', event => {
-    if (event.timeStamp - lastEvent > gestureGap) {
+    const {deltaMode, deltaX, deltaY} = event;
+    const direction = Math.sign(deltaY);
+    // A mouse line or page is a discrete increment; trackpad pixels arrive in batches.
+    const unit = deltaMode === 0 ? 1 : turnDistance;
+    const magnitude = Math.abs(deltaY) * unit;
+    const reaccelerated = magnitude >= 6 && magnitude > lastMag + 2 && magnitude >= trough * 1.5;
+    const gap = event.timeStamp - lastEvent;
+    // A delayed, still-fading pixel event may belong to the same momentum tail.
+    const delayedMomentum = coasting && deltaMode === 0 && direction === inputDirection
+      && !reaccelerated && gap <= momentumGap;
+    if (gap > gestureGap && !delayedMomentum) {
       distance = 0;
       lastStep = 0;
       inputDirection = 0;
@@ -36,16 +47,11 @@ export function bindMonthWheel(element, {canNavigate, onStep}) {
       return;
     }
     if (ignored) return;
-    const {deltaMode, deltaX, deltaY} = event;
-    // A mouse line or page is a discrete increment; trackpad pixels arrive in batches.
-    const unit = deltaMode === 0 ? 1 : turnDistance;
     if (Math.abs(deltaY) <= Math.abs(deltaX)) {
       if (Math.abs(deltaX) * unit >= turnDistance) ignored = true;
       return;
     }
     event.preventDefault();
-    const direction = Math.sign(deltaY);
-    const magnitude = Math.abs(deltaY) * unit;
     if (direction !== inputDirection) {
       inputDirection = direction;
       distance = 0;
@@ -62,7 +68,6 @@ export function bindMonthWheel(element, {canNavigate, onStep}) {
       if (coasting) {
         trough = Math.min(trough, magnitude);
         // Exit momentum coasting only when the user clearly re-applies force.
-        const reaccelerated = magnitude >= 6 && magnitude > lastMag + 2 && magnitude >= trough * 1.5;
         if (reaccelerated) {
           coasting = false;
           peak = magnitude;
@@ -74,8 +79,8 @@ export function bindMonthWheel(element, {canNavigate, onStep}) {
         }
       } else {
         if (magnitude > peak) peak = magnitude;
-        // Once a turn has fired, a drop below the gesture's peak marks macOS momentum decay.
-        if (repeating && (magnitude < 2 || (peak >= 8 && magnitude < peak * 0.85))) {
+        // Allow sub-pixel jitter while detecting a meaningful drop even after a light swipe.
+        if (repeating && (magnitude < 2 || (peak - magnitude >= 1 && magnitude < peak * 0.85))) {
           coasting = true;
           trough = magnitude;
           distance = 0;

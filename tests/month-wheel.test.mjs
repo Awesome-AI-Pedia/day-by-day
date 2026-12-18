@@ -113,3 +113,21 @@ test('单次平滑滚轮脉冲只翻一页，停顿后再次滚动正常翻下�
   assert.deepEqual(steps, [1, 1]);
 });
 
+test('双指轻滑后缓慢衰减的惯性不会继续翻月', () => {
+  const {steps, wheel} = calendarWheel();
+  for (let i = 0; i < 45; i++) wheel(i * 16, Math.max(4, 7 - Math.floor(i / 8)));
+  assert.deepEqual(steps, [1]);
+});
+
+test('双指滑动的惯性短暂断流后延迟到达，仍只翻一页', () => {
+  for (const direction of [1, -1]) {
+    const {steps, wheel} = calendarWheel();
+    for (const [time, delta] of [[0, 100], [16, 78], [32, 60], [264, 48], [280, 39], [296, 25], [312, 10]]) {
+      wheel(time, direction * delta);
+    }
+    assert.deepEqual(steps, [direction]);
+    wheel(520, direction * 100);
+    assert.deepEqual(steps, [direction, direction]);
+  }
+});
+
